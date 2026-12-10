@@ -5,6 +5,10 @@
       "destination": "/api/gemini?path=$1"
     },
     {
+      "source": "/api/license/(.*)",
+      "destination": "/api/license?action=$1"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

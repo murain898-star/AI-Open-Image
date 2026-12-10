@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import Razorpay from "razorpay";
@@ -179,47 +180,66 @@ const SERVER_KNOWN_LICENSES: Record<
   },
 };
 
-const DATA_DIR = path.resolve(process.cwd(), "data");
-const LICENSE_STORE_PATH = path.resolve(DATA_DIR, "license_orders.json");
-
-function ensureSafeStorePath(): string {
-  if (!LICENSE_STORE_PATH.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Invalid license store path.");
-  }
-  return LICENSE_STORE_PATH;
+function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME
+  );
 }
 
-function loadLicenseStore(): LicenseStore {
-  const safePath = ensureSafeStorePath();
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function getStoreLocations(): { dataDir: string; storePath: string } {
+  const dataDir = isServerlessRuntime()
+    ? path.resolve(os.tmpdir(), "ai-openimage-data")
+    : path.resolve(process.cwd(), "data");
+  const storePath = path.resolve(dataDir, "license_orders.json");
+  if (!storePath.startsWith(dataDir + path.sep)) {
+    throw new Error("Invalid license store path.");
   }
-  if (fs.existsSync(safePath)) {
-    try {
-      const raw = fs.readFileSync(safePath, "utf8");
+  return { dataDir, storePath };
+}
+
+let inMemoryFallbackStore: LicenseStore = { orders: [], bindings: {} };
+
+function loadLicenseStore(): LicenseStore {
+  try {
+    const { dataDir, storePath } = getStoreLocations();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    if (fs.existsSync(storePath)) {
+      const raw = fs.readFileSync(storePath, "utf8");
       const parsed = JSON.parse(raw) as Partial<LicenseStore>;
-      return {
+      const loaded: LicenseStore = {
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         bindings:
           parsed.bindings && typeof parsed.bindings === "object" && !Array.isArray(parsed.bindings)
             ? parsed.bindings
             : {},
       };
-    } catch (err) {
-      console.warn("[LicensePayments] Store parse warning, resetting empty store:", err);
+      inMemoryFallbackStore = loaded;
+      return loaded;
     }
+    const initial: LicenseStore = { orders: [], bindings: {} };
+    saveLicenseStore(initial);
+    return initial;
+  } catch (err) {
+    console.warn("[LicensePayments] Store read fallback active:", err);
+    return inMemoryFallbackStore;
   }
-  const initial: LicenseStore = { orders: [], bindings: {} };
-  saveLicenseStore(initial);
-  return initial;
 }
 
 function saveLicenseStore(store: LicenseStore): void {
-  const safePath = ensureSafeStorePath();
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  inMemoryFallbackStore = store;
+  try {
+    const { dataDir, storePath } = getStoreLocations();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    fs.writeFileSync(storePath, JSON.stringify(store, null, 2), "utf8");
+  } catch (err) {
+    console.warn("[LicensePayments] Store write fallback active:", err);
   }
-  fs.writeFileSync(safePath, JSON.stringify(store, null, 2), "utf8");
 }
 
 function getRazorpayCredentials(): { keyId: string; keySecret: string } {
@@ -233,7 +253,22 @@ function cleanString(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
-export function getClientIp(req: Request): string {
+export interface ServerRequestLike {
+  headers: Record<string, string | string[] | undefined>;
+  body?: any;
+  ip?: string;
+  method?: string;
+  query?: Record<string, any>;
+  url?: string;
+  socket?: { remoteAddress?: string };
+}
+
+export interface ServerResponseLike {
+  status: (code: number) => ServerResponseLike;
+  json: (body: any) => any;
+}
+
+export function getClientIp(req: ServerRequestLike): string {
   const forwarded = req.headers["x-forwarded-for"];
   let rawIp = "";
   if (typeof forwarded === "string" && forwarded.trim()) {
@@ -471,7 +506,7 @@ function verifyOrBindComputerLicense(params: {
   };
 }
 
-export function verifyGenerationRequestLicense(req: Request): {
+export function verifyGenerationRequestLicense(req: ServerRequestLike): {
   allowed: boolean;
   statusCode?: number;
   error?: string;
@@ -496,7 +531,7 @@ export function verifyGenerationRequestLicense(req: Request): {
     deviceId,
     deviceFingerprint,
     deviceLabel,
-    allowBindIfUnbound: false,
+    allowBindIfUnbound: isServerlessRuntime(),
   });
 
   if (!check.ok) {
@@ -510,365 +545,407 @@ export function verifyGenerationRequestLicense(req: Request): {
   return { allowed: true };
 }
 
-export function registerLicensePaymentRoutes(app: Express): void {
-  app.get("/api/license/device-info", (req: Request, res: Response) => {
+export function handleGetDeviceInfo(req: ServerRequestLike, res: ServerResponseLike): any {
+  const clientIp = getClientIp(req);
+  return res.json({
+    clientIp,
+    maskedIp: maskIp(clientIp),
+  });
+}
+
+export function handleGetLicensePlans(_req: ServerRequestLike, res: ServerResponseLike): any {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  const missingKeys: string[] = [];
+  if (!keyId) missingKeys.push("RAZORPAY_KEY_ID");
+  if (!keySecret) missingKeys.push("RAZORPAY_KEY_SECRET");
+
+  const plans = Object.values(SERVER_LICENSE_PLANS).map((plan) => ({
+    id: plan.id,
+    name: plan.name,
+    licenseType: plan.licenseType,
+    amountPaise: plan.amountPaise,
+    priceDisplay: plan.priceDisplay,
+    currency: plan.currency,
+    durationDays: plan.durationDays,
+  }));
+
+  return res.json({
+    razorpayConfigured: Boolean(keyId && keySecret),
+    missingKeys,
+    environment: isServerlessRuntime() ? "vercel" : "server",
+    plans,
+  });
+}
+
+export function handleActivateLicense(req: ServerRequestLike, res: ServerResponseLike): any {
+  try {
+    const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
+    const deviceId = cleanString(req.body?.deviceId, 128);
+    const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const deviceLabel = cleanString(req.body?.deviceLabel, 120);
+    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const userId = cleanString(req.body?.userId, 128);
+
+    if (!cleanKey) {
+      return res.status(400).json({ valid: false, error: "Please enter a valid License Key." });
+    }
+
     const clientIp = getClientIp(req);
-    res.json({
+    const result = verifyOrBindComputerLicense({
+      cleanKey,
       clientIp,
-      maskedIp: maskIp(clientIp),
+      deviceId,
+      deviceFingerprint,
+      deviceLabel,
+      userId,
+      customerEmail,
+      allowBindIfUnbound: true,
     });
-  });
 
-  app.get("/api/license/plans", (_req: Request, res: Response) => {
+    if (!result.ok || !result.license) {
+      return res.status(result.lockedToOtherDevice ? 403 : 400).json({
+        valid: false,
+        lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
+        boundIpMasked: result.boundIpMasked,
+        boundLabel: result.boundLabel,
+        error: result.error || "License activation failed.",
+      });
+    }
+
+    return res.json({
+      valid: true,
+      license: result.license,
+      clientIpMasked: result.boundIpMasked,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      valid: false,
+      error: err?.message || "Failed to activate license.",
+    });
+  }
+}
+
+export function handleVerifyLicenseSession(req: ServerRequestLike, res: ServerResponseLike): any {
+  try {
+    const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
+    const deviceId = cleanString(req.body?.deviceId, 128);
+    const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const deviceLabel = cleanString(req.body?.deviceLabel, 120);
+    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const userId = cleanString(req.body?.userId, 128);
+
+    if (!cleanKey) {
+      return res.status(400).json({ valid: false, error: "License key missing." });
+    }
+
+    const clientIp = getClientIp(req);
+    const result = verifyOrBindComputerLicense({
+      cleanKey,
+      clientIp,
+      deviceId,
+      deviceFingerprint,
+      deviceLabel,
+      userId,
+      customerEmail,
+      allowBindIfUnbound: true,
+    });
+
+    if (!result.ok || !result.license) {
+      return res.status(result.lockedToOtherDevice ? 403 : 400).json({
+        valid: false,
+        lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
+        boundIpMasked: result.boundIpMasked,
+        boundLabel: result.boundLabel,
+        error: result.error || "License is not valid for this computer.",
+      });
+    }
+
+    return res.json({
+      valid: true,
+      license: result.license,
+      clientIpMasked: result.boundIpMasked,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      valid: false,
+      error: err?.message || "Session verification failed.",
+    });
+  }
+}
+
+export async function handleCreateLicenseOrder(req: ServerRequestLike, res: ServerResponseLike): Promise<any> {
+  try {
+    const rawPlanId = cleanString(req.body?.planId, 32).toLowerCase();
+    if (rawPlanId !== "monthly" && rawPlanId !== "annual" && rawPlanId !== "lifetime") {
+      return res.status(400).json({
+        error: "Invalid license plan selected. Please choose Monthly, Annual, or Lifetime.",
+      });
+    }
+
+    const plan = SERVER_LICENSE_PLANS[rawPlanId];
     const { keyId, keySecret } = getRazorpayCredentials();
-    const plans = Object.values(SERVER_LICENSE_PLANS).map((plan) => ({
-      id: plan.id,
-      name: plan.name,
-      licenseType: plan.licenseType,
-      amountPaise: plan.amountPaise,
-      priceDisplay: plan.priceDisplay,
+
+    if (!keyId || !keySecret) {
+      return res.status(400).json({
+        code: "RAZORPAY_NOT_CONFIGURED",
+        error:
+          "Razorpay payment keys (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on the server yet. Add them in your hosting Environment Variables and redeploy.",
+      });
+    }
+
+    const customerEmail = cleanString(req.body?.customerEmail, 160);
+    const customerName = cleanString(req.body?.customerName, 100);
+    const userId = cleanString(req.body?.userId, 128) || "guest";
+
+    const receipt = `lic_${plan.id}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`.slice(0, 40);
+    const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+
+    const order = await razorpay.orders.create({
+      amount: plan.amountPaise,
       currency: plan.currency,
-      durationDays: plan.durationDays,
-    }));
-    res.json({
-      razorpayConfigured: Boolean(keyId && keySecret),
-      plans,
-    });
-  });
-
-  app.post("/api/license/activate", (req: Request, res: Response) => {
-    try {
-      const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
-      const deviceId = cleanString(req.body?.deviceId, 128);
-      const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
-      const deviceLabel = cleanString(req.body?.deviceLabel, 120);
-      const customerEmail = cleanString(req.body?.userEmail, 160);
-      const userId = cleanString(req.body?.userId, 128);
-
-      if (!cleanKey) {
-        return res.status(400).json({ valid: false, error: "Please enter a valid License Key." });
-      }
-
-      const clientIp = getClientIp(req);
-      const result = verifyOrBindComputerLicense({
-        cleanKey,
-        clientIp,
-        deviceId,
-        deviceFingerprint,
-        deviceLabel,
-        userId,
-        customerEmail,
-        allowBindIfUnbound: true,
-      });
-
-      if (!result.ok || !result.license) {
-        return res.status(result.lockedToOtherDevice ? 403 : 400).json({
-          valid: false,
-          lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
-          boundIpMasked: result.boundIpMasked,
-          boundLabel: result.boundLabel,
-          error: result.error || "License activation failed.",
-        });
-      }
-
-      return res.json({
-        valid: true,
-        license: result.license,
-        clientIpMasked: result.boundIpMasked,
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        valid: false,
-        error: err?.message || "Failed to activate license.",
-      });
-    }
-  });
-
-  app.post("/api/license/verify-session", (req: Request, res: Response) => {
-    try {
-      const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
-      const deviceId = cleanString(req.body?.deviceId, 128);
-      const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
-      const deviceLabel = cleanString(req.body?.deviceLabel, 120);
-      const customerEmail = cleanString(req.body?.userEmail, 160);
-      const userId = cleanString(req.body?.userId, 128);
-
-      if (!cleanKey) {
-        return res.status(400).json({ valid: false, error: "License key missing." });
-      }
-
-      const clientIp = getClientIp(req);
-      const result = verifyOrBindComputerLicense({
-        cleanKey,
-        clientIp,
-        deviceId,
-        deviceFingerprint,
-        deviceLabel,
-        userId,
-        customerEmail,
-        allowBindIfUnbound: true,
-      });
-
-      if (!result.ok || !result.license) {
-        return res.status(result.lockedToOtherDevice ? 403 : 400).json({
-          valid: false,
-          lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
-          boundIpMasked: result.boundIpMasked,
-          boundLabel: result.boundLabel,
-          error: result.error || "License is not valid for this computer.",
-        });
-      }
-
-      return res.json({
-        valid: true,
-        license: result.license,
-        clientIpMasked: result.boundIpMasked,
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        valid: false,
-        error: err?.message || "Session verification failed.",
-      });
-    }
-  });
-
-  app.post("/api/license/create-order", async (req: Request, res: Response) => {
-    try {
-      const rawPlanId = cleanString(req.body?.planId, 32).toLowerCase();
-      if (rawPlanId !== "monthly" && rawPlanId !== "annual" && rawPlanId !== "lifetime") {
-        return res.status(400).json({
-          error: "Invalid license plan selected. Please choose Monthly, Annual, or Lifetime.",
-        });
-      }
-
-      const plan = SERVER_LICENSE_PLANS[rawPlanId];
-      const { keyId, keySecret } = getRazorpayCredentials();
-
-      if (!keyId || !keySecret) {
-        return res.status(400).json({
-          code: "RAZORPAY_NOT_CONFIGURED",
-          error:
-            "Razorpay payment keys (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on the server yet. Please add them in Environment Variables (Settings).",
-        });
-      }
-
-      const customerEmail = cleanString(req.body?.customerEmail, 160);
-      const customerName = cleanString(req.body?.customerName, 100);
-      const userId = cleanString(req.body?.userId, 128) || "guest";
-
-      const receipt = `lic_${plan.id}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`.slice(0, 40);
-      const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
-
-      const order = await razorpay.orders.create({
-        amount: plan.amountPaise,
-        currency: plan.currency,
-        receipt,
-        notes: {
-          planId: plan.id,
-          planName: plan.name,
-          userId,
-          customerEmail,
-        },
-      });
-
-      const store = loadLicenseStore();
-      store.orders.unshift({
-        orderId: order.id,
+      receipt,
+      notes: {
         planId: plan.id,
-        amountPaise: plan.amountPaise,
-        currency: plan.currency,
-        receipt,
+        planName: plan.name,
         userId,
         customerEmail,
         customerName,
+      },
+    });
+
+    const store = loadLicenseStore();
+    store.orders.unshift({
+      orderId: order.id,
+      planId: plan.id,
+      amountPaise: plan.amountPaise,
+      currency: plan.currency,
+      receipt,
+      userId,
+      customerEmail,
+      customerName,
+      status: "created",
+      createdAt: new Date().toISOString(),
+    });
+    if (store.orders.length > 500) {
+      store.orders = store.orders.slice(0, 500);
+    }
+    saveLicenseStore(store);
+
+    return res.json({
+      order_id: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      key_id: keyId,
+      plan: {
+        id: plan.id,
+        name: plan.name,
+        licenseType: plan.licenseType,
+        priceDisplay: plan.priceDisplay,
+      },
+    });
+  } catch (err: any) {
+    let statusCode = 500;
+    let errorMessage =
+      "Failed to create Razorpay order: " +
+      (err?.error?.description || err?.message || "Unknown error");
+    if (err?.statusCode === 401) {
+      statusCode = 401;
+      errorMessage =
+        "Razorpay authentication failed. Please check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Environment Variables.";
+    }
+    return res.status(statusCode).json({ error: errorMessage });
+  }
+}
+
+export async function handleVerifyLicensePayment(req: ServerRequestLike, res: ServerResponseLike): Promise<any> {
+  try {
+    const razorpayOrderId = cleanString(req.body?.razorpay_order_id, 128);
+    const razorpayPaymentId = cleanString(req.body?.razorpay_payment_id, 128);
+    const razorpaySignature = cleanString(req.body?.razorpay_signature, 256);
+    const deviceId = cleanString(req.body?.deviceId, 128);
+    const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const deviceLabel = cleanString(req.body?.deviceLabel, 120);
+
+    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      return res.status(400).json({
+        status: "failure",
+        error: "Missing Razorpay order ID, payment ID, or signature.",
+      });
+    }
+
+    if (!deviceId || deviceId.length < 6 || !deviceFingerprint || deviceFingerprint.length < 6) {
+      return res.status(400).json({
+        status: "failure",
+        error: "Computer identity missing. Please refresh and verify from the purchasing computer.",
+      });
+    }
+
+    const { keyId, keySecret } = getRazorpayCredentials();
+    if (!keyId || !keySecret) {
+      return res.status(500).json({
+        status: "failure",
+        error: "Razorpay credentials are not configured on the server.",
+      });
+    }
+
+    const expectedSignature = crypto
+      .createHmac("sha256", keySecret)
+      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+      .digest("hex");
+
+    if (!timingSafeHexEquals(expectedSignature, razorpaySignature)) {
+      return res.status(400).json({
+        status: "failure",
+        error: "Payment signature verification failed.",
+      });
+    }
+
+    const store = loadLicenseStore();
+    let orderIdx = store.orders.findIndex((o) => o.orderId === razorpayOrderId);
+
+    if (orderIdx === -1) {
+      const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+      const remoteOrder: any = await razorpay.orders.fetch(razorpayOrderId).catch(() => null);
+      const remotePlanId = cleanString(remoteOrder?.notes?.planId, 32).toLowerCase() as LicenseTierId;
+      const remotePlan = SERVER_LICENSE_PLANS[remotePlanId];
+
+      if (
+        !remoteOrder ||
+        !remotePlan ||
+        Number(remoteOrder.amount) !== remotePlan.amountPaise ||
+        String(remoteOrder.currency || "").toUpperCase() !== remotePlan.currency
+      ) {
+        return res.status(404).json({
+          status: "failure",
+          error: "License order record not found or mismatched on Razorpay.",
+        });
+      }
+
+      store.orders.unshift({
+        orderId: razorpayOrderId,
+        planId: remotePlan.id,
+        amountPaise: remotePlan.amountPaise,
+        currency: remotePlan.currency,
+        receipt: cleanString(remoteOrder.receipt, 64) || `lic_${remotePlan.id}`,
+        userId: cleanString(remoteOrder?.notes?.userId, 128) || "guest",
+        customerEmail: cleanString(remoteOrder?.notes?.customerEmail, 160),
+        customerName: cleanString(remoteOrder?.notes?.customerName, 100),
         status: "created",
         createdAt: new Date().toISOString(),
       });
-      if (store.orders.length > 500) {
-        store.orders = store.orders.slice(0, 500);
-      }
-      saveLicenseStore(store);
-
-      return res.json({
-        order_id: order.id,
-        amount: order.amount,
-        currency: order.currency,
-        key_id: keyId,
-        plan: {
-          id: plan.id,
-          name: plan.name,
-          licenseType: plan.licenseType,
-          priceDisplay: plan.priceDisplay,
-        },
-      });
-    } catch (err: any) {
-      let statusCode = 500;
-      let errorMessage =
-        "Failed to create Razorpay order: " +
-        (err?.error?.description || err?.message || "Unknown error");
-      if (err?.statusCode === 401) {
-        statusCode = 401;
-        errorMessage =
-          "Razorpay authentication failed. Please check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Environment Variables.";
-      }
-      return res.status(statusCode).json({ error: errorMessage });
+      orderIdx = 0;
     }
-  });
 
-  app.post("/api/license/verify-payment", (req: Request, res: Response) => {
-    try {
-      const razorpayOrderId = cleanString(req.body?.razorpay_order_id, 128);
-      const razorpayPaymentId = cleanString(req.body?.razorpay_payment_id, 128);
-      const razorpaySignature = cleanString(req.body?.razorpay_signature, 256);
-      const deviceId = cleanString(req.body?.deviceId, 128);
-      const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
-      const deviceLabel = cleanString(req.body?.deviceLabel, 120);
-
-      if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-        return res.status(400).json({
+    const clientIp = getClientIp(req);
+    const orderRecord = store.orders[orderIdx];
+    if (orderRecord.status === "paid" && orderRecord.issuedLicense) {
+      if (orderRecord.paymentId && orderRecord.paymentId !== razorpayPaymentId) {
+        return res.status(409).json({
           status: "failure",
-          error: "Missing Razorpay order ID, payment ID, or signature.",
+          error: "Order already settled with another payment reference.",
         });
       }
-
-      if (!deviceId || deviceId.length < 6 || !deviceFingerprint || deviceFingerprint.length < 6) {
-        return res.status(400).json({
-          status: "failure",
-          error: "Computer identity missing. Please refresh and verify from the purchasing computer.",
-        });
-      }
-
-      const { keySecret } = getRazorpayCredentials();
-      if (!keySecret) {
-        return res.status(500).json({
-          status: "failure",
-          error: "Razorpay secret key is not configured on the server.",
-        });
-      }
-
-      const store = loadLicenseStore();
-      const orderIdx = store.orders.findIndex((o) => o.orderId === razorpayOrderId);
-      if (orderIdx === -1) {
-        return res.status(404).json({
-          status: "failure",
-          error: "License order record not found for verification.",
-        });
-      }
-
-      const expectedSignature = crypto
-        .createHmac("sha256", keySecret)
-        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-        .digest("hex");
-
-      if (!timingSafeHexEquals(expectedSignature, razorpaySignature)) {
-        return res.status(400).json({
-          status: "failure",
-          error: "Payment signature verification failed.",
-        });
-      }
-
-      const clientIp = getClientIp(req);
-      const orderRecord = store.orders[orderIdx];
-      if (orderRecord.status === "paid" && orderRecord.issuedLicense) {
-        if (orderRecord.paymentId && orderRecord.paymentId !== razorpayPaymentId) {
-          return res.status(409).json({
-            status: "failure",
-            error: "Order already settled with another payment reference.",
-          });
-        }
-        const recheck = verifyOrBindComputerLicense({
-          cleanKey: orderRecord.issuedLicense.key.toUpperCase(),
-          clientIp,
-          deviceId,
-          deviceFingerprint,
-          deviceLabel,
-          userId: orderRecord.userId,
-          customerEmail: orderRecord.customerEmail,
-          allowBindIfUnbound: true,
-        });
-        if (!recheck.ok || !recheck.license) {
-          return res.status(403).json({
-            status: "failure",
-            error: recheck.error || "License is bound to another computer.",
-          });
-        }
-        return res.json({
-          status: "success",
-          message: "License payment already verified.",
-          orderId: orderRecord.orderId,
-          paymentId: orderRecord.paymentId,
-          license: recheck.license,
-        });
-      }
-
-      const plan = SERVER_LICENSE_PLANS[orderRecord.planId];
-      if (!plan) {
-        return res.status(400).json({
-          status: "failure",
-          error: "Invalid plan associated with order.",
-        });
-      }
-
-      const expiresAt =
-        plan.durationDays === null
-          ? "never"
-          : new Date(Date.now() + plan.durationDays * 24 * 60 * 60 * 1000).toISOString();
-
-      const nowIso = new Date().toISOString();
-      const newKey = generateLicenseKeyForPlan(plan.keyPrefix);
-      const safeLabel = deviceLabel || "Authorized Computer";
-
-      const issuedLicense: IssuedLicenseInfo = {
-        key: newKey,
-        type: plan.licenseType,
-        title: plan.title,
-        expiresAt,
-        issuedTo: orderRecord.customerEmail || orderRecord.customerName || undefined,
-        features: plan.features,
-        boundIpMasked: maskIp(clientIp),
-        boundDeviceLabel: safeLabel,
-        boundAt: nowIso,
-      };
-
-      store.orders[orderIdx] = {
-        ...orderRecord,
-        status: "paid",
-        paidAt: nowIso,
-        paymentId: razorpayPaymentId,
-        issuedLicense,
-      };
-
-      store.bindings[newKey] = {
-        licenseKey: newKey,
-        licenseType: plan.licenseType,
-        title: plan.title,
-        expiresAt,
-        features: plan.features,
-        boundIp: clientIp,
-        boundDeviceId: deviceId,
-        boundFingerprint: deviceFingerprint,
-        boundLabel: safeLabel,
+      const recheck = verifyOrBindComputerLicense({
+        cleanKey: orderRecord.issuedLicense.key.toUpperCase(),
+        clientIp,
+        deviceId,
+        deviceFingerprint,
+        deviceLabel,
         userId: orderRecord.userId,
         customerEmail: orderRecord.customerEmail,
-        boundAt: nowIso,
-        lastVerifiedAt: nowIso,
-        source: "razorpay",
-      };
-
-      saveLicenseStore(store);
-
+        allowBindIfUnbound: true,
+      });
+      if (!recheck.ok || !recheck.license) {
+        return res.status(403).json({
+          status: "failure",
+          error: recheck.error || "License is bound to another computer.",
+        });
+      }
       return res.json({
         status: "success",
-        message: "Payment verified and studio license locked to this computer.",
-        orderId: razorpayOrderId,
-        paymentId: razorpayPaymentId,
-        license: issuedLicense,
-      });
-    } catch (err: any) {
-      return res.status(500).json({
-        status: "failure",
-        error: err?.message || "Failed to verify license payment.",
+        message: "License payment already verified.",
+        orderId: orderRecord.orderId,
+        paymentId: orderRecord.paymentId,
+        license: recheck.license,
       });
     }
-  });
+
+    const plan = SERVER_LICENSE_PLANS[orderRecord.planId];
+    if (!plan) {
+      return res.status(400).json({
+        status: "failure",
+        error: "Invalid plan associated with order.",
+      });
+    }
+
+    const expiresAt =
+      plan.durationDays === null
+        ? "never"
+        : new Date(Date.now() + plan.durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+    const nowIso = new Date().toISOString();
+    const newKey = generateLicenseKeyForPlan(plan.keyPrefix);
+    const safeLabel = deviceLabel || "Authorized Computer";
+
+    const issuedLicense: IssuedLicenseInfo = {
+      key: newKey,
+      type: plan.licenseType,
+      title: plan.title,
+      expiresAt,
+      issuedTo: orderRecord.customerEmail || orderRecord.customerName || undefined,
+      features: plan.features,
+      boundIpMasked: maskIp(clientIp),
+      boundDeviceLabel: safeLabel,
+      boundAt: nowIso,
+    };
+
+    store.orders[orderIdx] = {
+      ...orderRecord,
+      status: "paid",
+      paidAt: nowIso,
+      paymentId: razorpayPaymentId,
+      issuedLicense,
+    };
+
+    store.bindings[newKey] = {
+      licenseKey: newKey,
+      licenseType: plan.licenseType,
+      title: plan.title,
+      expiresAt,
+      features: plan.features,
+      boundIp: clientIp,
+      boundDeviceId: deviceId,
+      boundFingerprint: deviceFingerprint,
+      boundLabel: safeLabel,
+      userId: orderRecord.userId,
+      customerEmail: orderRecord.customerEmail,
+      boundAt: nowIso,
+      lastVerifiedAt: nowIso,
+      source: "razorpay",
+    };
+
+    saveLicenseStore(store);
+
+    return res.json({
+      status: "success",
+      message: "Payment verified and studio license locked to this computer.",
+      orderId: razorpayOrderId,
+      paymentId: razorpayPaymentId,
+      license: issuedLicense,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      status: "failure",
+      error: err?.message || "Failed to verify license payment.",
+    });
+  }
+}
+
+export function registerLicensePaymentRoutes(app: Express): void {
+  app.get("/api/license/device-info", (req: Request, res: Response) => handleGetDeviceInfo(req, res));
+  app.get("/api/license/plans", (req: Request, res: Response) => handleGetLicensePlans(req, res));
+  app.post("/api/license/activate", (req: Request, res: Response) => handleActivateLicense(req, res));
+  app.post("/api/license/verify-session", (req: Request, res: Response) => handleVerifyLicenseSession(req, res));
+  app.post("/api/license/create-order", (req: Request, res: Response) => handleCreateLicenseOrder(req, res));
+  app.post("/api/license/verify-payment", (req: Request, res: Response) => handleVerifyLicensePayment(req, res));
 }

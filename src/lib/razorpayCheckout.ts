@@ -88,14 +88,42 @@ export function loadRazorpayCheckoutScript(): Promise<void> {
   return scriptLoadPromise;
 }
 
-export async function fetchLicensePaymentStatus(): Promise<{ razorpayConfigured: boolean }> {
+export interface LicensePaymentStatus {
+  razorpayConfigured: boolean;
+  apiReachable: boolean;
+  missingKeys: string[];
+  environment?: string;
+  reason?: 'missing_env_keys' | 'api_route_unavailable';
+}
+
+export async function fetchLicensePaymentStatus(): Promise<LicensePaymentStatus> {
   try {
     const res = await fetch('/api/license/plans');
-    if (!res.ok) return { razorpayConfigured: false };
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !contentType.includes('application/json')) {
+      return {
+        razorpayConfigured: false,
+        apiReachable: false,
+        missingKeys: [],
+        reason: 'api_route_unavailable',
+      };
+    }
     const data = await res.json();
-    return { razorpayConfigured: Boolean(data?.razorpayConfigured) };
+    const configured = Boolean(data?.razorpayConfigured);
+    return {
+      razorpayConfigured: configured,
+      apiReachable: true,
+      missingKeys: Array.isArray(data?.missingKeys) ? data.missingKeys : [],
+      environment: typeof data?.environment === 'string' ? data.environment : undefined,
+      reason: configured ? undefined : 'missing_env_keys',
+    };
   } catch {
-    return { razorpayConfigured: false };
+    return {
+      razorpayConfigured: false,
+      apiReachable: false,
+      missingKeys: [],
+      reason: 'api_route_unavailable',
+    };
   }
 }
 
@@ -119,6 +147,13 @@ export async function initiateLicenseRazorpayPayment(params: {
       userId,
     }),
   });
+
+  const contentType = (orderRes.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    throw new RazorpayCheckoutError(
+      'Payment API route (/api/license/create-order) is not responding with JSON. Please redeploy the latest build so serverless API routes are active.'
+    );
+  }
 
   const orderData = await orderRes.json().catch(() => ({}));
   if (!orderRes.ok || !orderData?.order_id || !orderData?.key_id) {

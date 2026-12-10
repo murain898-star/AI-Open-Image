@@ -23,7 +23,8 @@ import {
 import {
   initiateLicenseRazorpayPayment,
   fetchLicensePaymentStatus,
-  RazorpayCheckoutError
+  RazorpayCheckoutError,
+  LicensePaymentStatus
 } from '../lib/razorpayCheckout';
 import { auth, db } from '../lib/firebase';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -53,7 +54,7 @@ export function LicenseView({
   const [isValidating, setIsValidating] = useState(false);
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [paymentStatusText, setPaymentStatusText] = useState<string | null>(null);
-  const [razorpayConfigured, setRazorpayConfigured] = useState<boolean | null>(null);
+  const [paymentStatus, setPaymentStatus] = useState<LicensePaymentStatus | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<{ maskedIp: string; deviceLabel: string } | null>(null);
   const [paymentReceipt, setPaymentReceipt] = useState<{
     key: string;
@@ -68,7 +69,7 @@ export function LicenseView({
   useEffect(() => {
     let mounted = true;
     fetchLicensePaymentStatus().then((res) => {
-      if (mounted) setRazorpayConfigured(res.razorpayConfigured);
+      if (mounted) setPaymentStatus(res);
     });
     fetchClientDeviceIpInfo().then((info) => {
       if (mounted && info) {
@@ -329,16 +330,24 @@ export function LicenseView({
             </p>
           </div>
 
-          {razorpayConfigured === false && (
+          {paymentStatus && !paymentStatus.razorpayConfigured && (
             <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold">Razorpay Keys Required on Server:</span> Add{' '}
-                <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">RAZORPAY_KEY_ID</code>{' '}
-                and{' '}
-                <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">RAZORPAY_KEY_SECRET</code>{' '}
-                in Environment Variables so Razorpay checkout orders can be created.
-              </div>
+              {paymentStatus.reason === 'api_route_unavailable' ? (
+                <div>
+                  <span className="font-bold">Payment API Route Unavailable:</span> Deployed server par{' '}
+                  <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">/api/license/plans</code>{' '}
+                  respond nahi kar raha. Latest code ko redeploy karein (Vercel / Server par).
+                </div>
+              ) : (
+                <div>
+                  <span className="font-bold">Razorpay Keys Required on Server:</span> Hosting Environment Variables (Vercel Settings &rarr; Environment Variables) me{' '}
+                  <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">
+                    {paymentStatus.missingKeys.length > 0 ? paymentStatus.missingKeys.join(', ') : 'RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET'}
+                  </code>{' '}
+                  add karke <strong>Redeploy</strong> karein taaki Razorpay orders create ho sakein.
+                </div>
+              )}
             </div>
           )}
 
