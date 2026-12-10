@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { User, Mail, Clock, Edit2, Check, X, LogOut, Loader2, Image as ImageIcon, Sparkles, KeyRound, ShieldCheck, Lock } from 'lucide-react';
+import { User, Mail, Clock, Edit2, Check, X, LogOut, Loader2, Image as ImageIcon, Sparkles, KeyRound, ShieldCheck, Lock, XCircle } from 'lucide-react';
 import { AppState } from '../types';
 import { auth } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
-import { LicenseInfo } from '../lib/licenseUtils';
+import { LicenseInfo, getLicenseRemainingLabel } from '../lib/licenseUtils';
 
 interface ProfileViewProps {
   state: AppState;
@@ -11,15 +11,19 @@ interface ProfileViewProps {
   activeUser?: { email: string | null; displayName?: string | null; photoURL?: string | null } | null;
   license?: LicenseInfo | null;
   onNavigateToLicense?: () => void;
+  onCancelSubscription?: () => Promise<{ cancelled: boolean; error?: string }> | void;
 }
 
-export function ProfileView({ state, setState, activeUser, license, onNavigateToLicense }: ProfileViewProps) {
+export function ProfileView({ state, setState, activeUser, license, onNavigateToLicense, onCancelSubscription }: ProfileViewProps) {
   const currentUser = activeUser || auth?.currentUser;
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(currentUser?.displayName || 'Fashion Creator');
   const [email, setEmail] = useState(currentUser?.email || 'user@example.com');
   const [loading, setLoading] = useState(false);
   const [createdAt, setCreatedAt] = useState('');
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   useEffect(() => {
     setName(currentUser?.displayName || 'Fashion Creator');
@@ -124,37 +128,103 @@ export function ProfileView({ state, setState, activeUser, license, onNavigateTo
                 <span className="text-sm font-medium">Member Since: {createdAt || 'Loading...'}</span>
               </div>
 
-              {/* License Status Badge */}
-              <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700 flex items-center gap-3 transition-colors">
-                {license || (currentUser?.email && currentUser.email.toLowerCase() === 'mura.in898@gmail.com') ? (
-                  <>
-                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                      <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
-                        {license?.title || 'Master Lifetime License'}
-                      </span>
+              {/* License Status Details & Cancel Control */}
+              <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700 flex flex-col gap-2 transition-colors flex-1 min-w-[260px]">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  {license ? (
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                            {license.title}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                          Key: <span className="font-mono">{license.key}</span> · {getLicenseRemainingLabel(license)}
+                        </p>
+                      </div>
                     </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="w-2.5 h-2.5 rounded-full bg-amber-500"></div>
+                  ) : (
                     <div className="flex items-center gap-2">
+                      <div className="w-2.5 h-2.5 rounded-full bg-amber-500"></div>
                       <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                       <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
-                        No License Active
+                        No License Active (Locked)
                       </span>
                     </div>
-                  </>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    {onNavigateToLicense && (
+                      <button
+                        type="button"
+                        onClick={onNavigateToLicense}
+                        className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        {license ? 'Manage' : 'Activate'}
+                      </button>
+                    )}
+
+                    {license && onCancelSubscription && !confirmCancel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelError(null);
+                          setConfirmCancel(true);
+                        }}
+                        className="text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-800/60 flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        {license.type === 'trial' ? 'Cancel Trial' : 'Cancel Subscription'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {license && confirmCancel && onCancelSubscription && (
+                  <div className="mt-1 pt-2.5 border-t border-gray-200 dark:border-gray-600 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-red-700 dark:text-red-300 font-medium">
+                      Confirm cancel? App turant lock ho jayega.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isCancelling}
+                        onClick={() => setConfirmCancel(false)}
+                        className="px-2.5 py-1 rounded-lg bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-100 font-semibold cursor-pointer"
+                      >
+                        Keep Active
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCancelling}
+                        onClick={async () => {
+                          setIsCancelling(true);
+                          setCancelError(null);
+                          try {
+                            const res = await onCancelSubscription();
+                            if (res && res.cancelled === false) {
+                              setCancelError(res.error || 'Cancel nahi ho paya.');
+                            } else {
+                              setConfirmCancel(false);
+                            }
+                          } finally {
+                            setIsCancelling(false);
+                          }
+                        }}
+                        className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {isCancelling ? 'Cancelling...' : 'Confirm Cancel'}
+                      </button>
+                    </div>
+                  </div>
                 )}
-                {onNavigateToLicense && (
-                  <button 
-                    onClick={onNavigateToLicense}
-                    className="ml-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    {license ? 'Manage' : 'Activate'}
-                  </button>
+
+                {cancelError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 font-medium">{cancelError}</p>
                 )}
               </div>
             </div>

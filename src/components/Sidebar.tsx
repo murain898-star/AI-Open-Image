@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { AppState, AppMode, Gender, Pose, StyleExtra, BackgroundType, ImageQuality, AspectRatio, Preset, CreationType, VideoResolution } from '../types';
 import { Uploader } from './Uploader';
-import { Sliders, Palette, Layout, Wand2, Image as ImageIcon, Bookmark, Save, Trash2, Sparkles, Gem, ShieldCheck, Ruler, Scissors, Plus, Key, Lock, KeyRound } from 'lucide-react';
+import { Sliders, Palette, Layout, Wand2, Image as ImageIcon, Bookmark, Save, Trash2, Sparkles, Gem, ShieldCheck, Ruler, Scissors, Plus, Key, Lock, KeyRound, AlertCircle } from 'lucide-react';
 import { FidelityMode } from '../types';
+import { getDeviceAuthHeaders } from '../lib/deviceIdentity';
 
 interface SidebarProps {
   state: AppState;
@@ -38,53 +39,52 @@ export function Sidebar({
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
-
-  const [customApiKey, setCustomApiKey] = useState(() => {
-    try {
-      return geminiApiKey || localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY") || "";
-    } catch (e) {
-      return "";
-    }
-  });
-
-  const handleApiKeyChange = (val: string) => {
-    setCustomApiKey(val);
-    try {
-      if (val.trim()) {
-        localStorage.setItem("USER_GEMINI_API_KEY", val.trim());
-      } else {
-        localStorage.removeItem("USER_GEMINI_API_KEY");
-      }
-    } catch (e) {}
-  };
+  const [enhanceError, setEnhanceError] = useState<string | null>(null);
 
   const handleEnhancePrompt = async () => {
     if (!state.customPrompt.trim()) return;
-    
-    const saved = geminiApiKey || customApiKey || localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY") || "";
+    setEnhanceError(null);
+
+    if (!isLicensed) {
+      setEnhanceError("License required: Pehle software license activate karein.");
+      if (onOpenLicenseModal) onOpenLicenseModal();
+      return;
+    }
+
+    const saved =
+      geminiApiKey ||
+      localStorage.getItem("fashion_ai_gemini_key") ||
+      localStorage.getItem("USER_GEMINI_API_KEY") ||
+      "";
     const apiKey = saved.trim();
     if (!apiKey || apiKey.length < 15 || apiKey === 'PROXY') {
+      setEnhanceError("Gemini API Key add karein before enhancing prompts.");
       if (onOpenKeyModal) onOpenKeyModal();
       return;
     }
 
     setIsEnhancingPrompt(true);
     try {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.1-pro-preview',
-        contents: `User idea: ${state.customPrompt}`,
-        config: {
-          systemInstruction: "You are the AI Fashion Architect for a high-end fashion app. Your job is to take a simple user idea and turn it into a 'Cinematic Masterpiece Prompt' optimized for image generation.\n\nGuidelines:\n\nVisual Detail: Describe lighting (cinematic, volumetric), camera angle, and texture (hyper-realistic, 4k, 8k).\n\nPose & Expression: Focus on the model's pose and expression.\n\nConstraint: Keep the prompt under 100 words but make it extremely descriptive.\n\nOutput Format: Provide only the final refined prompt. Do not add conversational filler."
-        }
+      const response = await fetch('/api/gemini-task', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getDeviceAuthHeaders(),
+        },
+        body: JSON.stringify({
+          task: 'enhance-prompt',
+          prompt: state.customPrompt,
+          customApiKey: apiKey,
+        }),
       });
-      if (response.text) {
-        updateState('customPrompt', response.text.trim());
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.text) {
+        throw new Error(data?.error || "Failed to enhance prompt. Please check your API key.");
       }
+      updateState('customPrompt', String(data.text).trim());
     } catch (error: any) {
       console.error('Error enhancing prompt:', error);
-      alert(error.message || "Failed to enhance prompt. Please check your API key.");
+      setEnhanceError(error.message || "Failed to enhance prompt. Please check your API key.");
     } finally {
       setIsEnhancingPrompt(false);
     }
@@ -1006,10 +1006,19 @@ export function Sidebar({
             </div>
             <textarea
               value={state.customPrompt}
-              onChange={e => updateState('customPrompt', e.target.value)}
+              onChange={e => {
+                updateState('customPrompt', e.target.value);
+                if (enhanceError) setEnhanceError(null);
+              }}
               placeholder="Describe what you want to generate in detail..."
               className="w-full text-sm border border-gray-200 dark:border-gray-700 rounded-lg p-2 bg-white dark:bg-gray-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none min-h-[80px] resize-none transition-colors"
             />
+            {enhanceError && (
+              <div className="flex items-start gap-1.5 text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 rounded-lg p-2">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{enhanceError}</span>
+              </div>
+            )}
           </div>
         </div>
 

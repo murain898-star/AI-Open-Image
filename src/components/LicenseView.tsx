@@ -11,14 +11,20 @@ import {
   Zap,
   Info,
   CreditCard,
-  Shield
+  Shield,
+  Clock,
+  Sparkles,
+  XCircle
 } from 'lucide-react';
 import {
   LicenseInfo,
   LICENSE_PLANS,
   LicensePlan,
   activateLicenseOnServer,
-  fetchClientDeviceIpInfo
+  fetchClientDeviceIpInfo,
+  startFreeTrialOnServer,
+  getLicenseRemainingLabel,
+  hasUsedFreeTrialLocally
 } from '../lib/licenseUtils';
 import {
   initiateLicenseRazorpayPayment,
@@ -27,12 +33,13 @@ import {
   LicensePaymentStatus
 } from '../lib/razorpayCheckout';
 import { auth, db } from '../lib/firebase';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc } from 'firebase/firestore';
 
 interface LicenseViewProps {
   currentLicense: LicenseInfo | null;
   onLicenseActivated: (info: LicenseInfo) => void;
-  onRevokeLicense?: () => void;
+  onCancelSubscription?: () => Promise<{ cancelled: boolean; error?: string }> | void;
+  hasUsedTrial?: boolean;
   userEmail?: string;
   userName?: string;
   userId?: string;
@@ -42,7 +49,8 @@ interface LicenseViewProps {
 export function LicenseView({
   currentLicense,
   onLicenseActivated,
-  onRevokeLicense,
+  onCancelSubscription,
+  hasUsedTrial = false,
   userEmail = '',
   userName = '',
   userId = '',
@@ -52,6 +60,10 @@ export function LicenseView({
   const [errorMsg, setErrorMsg] = useState<string | null>(externalError);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isValidating, setIsValidating] = useState(false);
+  const [isStartingTrial, setIsStartingTrial] = useState(false);
+  const [trialExhausted, setTrialExhausted] = useState<boolean>(() => hasUsedTrial || hasUsedFreeTrialLocally());
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [paymentStatusText, setPaymentStatusText] = useState<string | null>(null);
   const [paymentStatus, setPaymentStatus] = useState<LicensePaymentStatus | null>(null);
@@ -61,6 +73,10 @@ export function LicenseView({
     paymentId: string;
     planName: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (hasUsedTrial) setTrialExhausted(true);
+  }, [hasUsedTrial]);
 
   useEffect(() => {
     if (externalError) setErrorMsg(externalError);
@@ -88,15 +104,65 @@ export function LicenseView({
 
     if (auth?.currentUser && db && !(window as any).__firebase_suspended) {
       try {
-        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        await setDoc(doc(db, 'users', auth.currentUser.uid), {
+          uid: auth.currentUser.uid,
+          email: auth.currentUser.email || '',
           licenseKey: info.key,
           licenseStatus: 'active',
           licenseExpiresAt: info.expiresAt,
           licenseType: info.type
-        });
+        }, { merge: true });
       } catch (dbErr) {
         console.warn('Firestore license sync notice:', dbErr);
       }
+    }
+  };
+
+  const handleStartTrial = async () => {
+    if (isStartingTrial || trialExhausted) return;
+    setIsStartingTrial(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPaymentReceipt(null);
+
+    const result = await startFreeTrialOnServer({
+      userEmail,
+      userId,
+    });
+
+    if (!result.valid || !result.info) {
+      if (result.trialUsed) setTrialExhausted(true);
+      setErrorMsg(result.error || '5-Day Free Trial activate nahi ho paya.');
+      setIsStartingTrial(false);
+      return;
+    }
+
+    setTrialExhausted(true);
+    await syncLicenseToStorageAndCloud(result.info);
+    onLicenseActivated(result.info);
+    const expiryDate = new Date(result.info.expiresAt).toLocaleDateString();
+    setSuccessMsg(
+      `5-Day Free Trial activated! Trial ${expiryDate} ko automatically expire hokar app lock ho jayega.`
+    );
+    setIsStartingTrial(false);
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!onCancelSubscription || isCancelling) return;
+    setIsCancelling(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await onCancelSubscription();
+      if (res && res.cancelled === false) {
+        setErrorMsg(res.error || 'Subscription cancel nahi ho paya.');
+      } else {
+        setConfirmCancelOpen(false);
+        setPaymentReceipt(null);
+        setSuccessMsg('Aapka subscription cancel kar diya gaya hai aur app lock ho gaya hai.');
+      }
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -208,29 +274,71 @@ export function LicenseView({
           <div className="p-6 md:p-8 rounded-3xl bg-gradient-to-br from-indigo-900 via-indigo-800 to-purple-900 text-white shadow-xl relative overflow-hidden">
             <div className="absolute right-0 top-0 translate-x-8 -translate-y-8 w-64 h-64 bg-white/5 rounded-full blur-2xl pointer-events-none" />
             
-            <div className="flex items-start justify-between relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 relative z-10">
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <Crown className="w-5 h-5 text-amber-400" />
                   <span className="text-xs font-bold tracking-widest uppercase text-indigo-200">
-                    {currentLicense.type.toUpperCase()} LICENSE
+                    {currentLicense.type === 'trial' ? '5-DAY FREE TRIAL' : `${currentLicense.type.toUpperCase()} LICENSE`}
                   </span>
                 </div>
                 <h3 className="text-xl md:text-2xl font-bold">{currentLicense.title}</h3>
-                <p className="text-xs text-indigo-200/80">
-                  Validity: {currentLicense.expiresAt === 'never' ? 'Lifetime Validity (Never Expires)' : new Date(currentLicense.expiresAt).toLocaleDateString()}
+                <p className="text-xs text-indigo-200/90 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>
+                    Validity: {getLicenseRemainingLabel(currentLicense)}
+                    {currentLicense.type === 'trial' ? ' · Auto-locks when trial ends' : ''}
+                  </span>
                 </p>
               </div>
 
-              {onRevokeLicense && (
+              {onCancelSubscription && !confirmCancelOpen && (
                 <button
-                  onClick={onRevokeLicense}
-                  className="text-xs bg-white/10 hover:bg-white/20 text-indigo-100 py-1.5 px-3 rounded-xl transition-colors cursor-pointer border border-white/10"
+                  type="button"
+                  onClick={() => setConfirmCancelOpen(true)}
+                  className="text-xs bg-red-500/20 hover:bg-red-500/35 text-red-100 font-semibold py-2 px-3.5 rounded-xl transition-colors cursor-pointer border border-red-300/30 flex items-center gap-1.5 self-start shrink-0"
                 >
-                  Change License
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{currentLicense.type === 'trial' ? 'Cancel Free Trial' : 'Cancel Subscription'}</span>
                 </button>
               )}
             </div>
+
+            {confirmCancelOpen && onCancelSubscription && (
+              <div className="mt-4 p-4 rounded-2xl bg-red-950/60 border border-red-400/40 relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-red-100 space-y-0.5">
+                  <p className="font-bold">Subscription Cancel Karein?</p>
+                  <p className="text-red-200/90">
+                    Cancel karne ke baad aapka license band ho jayega aur app turant lock ho jayega.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isCancelling}
+                    onClick={() => setConfirmCancelOpen(false)}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+                  >
+                    Keep Active
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCancelling}
+                    onClick={handleConfirmCancel}
+                    className="text-xs px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {isCancelling ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Cancelling...</span>
+                      </>
+                    ) : (
+                      <span>Confirm Cancel</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="mt-6 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
@@ -267,15 +375,56 @@ export function LicenseView({
             </div>
           </div>
         ) : (
-          <div className="p-6 md:p-7 rounded-3xl bg-amber-50 dark:bg-amber-950/20 border-2 border-dashed border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200">
-            <div className="flex items-start gap-3.5">
-              <Lock className="w-6 h-6 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="font-bold text-base">Studio App Access is Currently Locked</h3>
-                <p className="text-xs mt-1 text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Image, poster, catalogue, and video generation require an active app license. Purchase any plan below using Razorpay for instant activation, or enter an existing license key.
+          <div className="space-y-4">
+            <div className="p-6 md:p-7 rounded-3xl bg-amber-50 dark:bg-amber-950/20 border-2 border-dashed border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+              <div className="flex items-start gap-3.5">
+                <Lock className="w-6 h-6 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="font-bold text-base">Studio App Access is Currently Locked</h3>
+                  <p className="text-xs mt-1 text-amber-800 dark:text-amber-300 leading-relaxed">
+                    Image, poster, catalogue, and video generation require an active app license. Start a 5-Day Free Trial below or purchase any plan using Razorpay for instant activation.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 5-Day Free Trial Offer Banner */}
+            <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-700 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider bg-white/15 px-2.5 py-0.5 rounded-full">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  <span>5-Day Free Trial · ₹0</span>
+                </div>
+                <h3 className="text-lg md:text-xl font-extrabold">
+                  Try Full AI Studio Free for 5 Days
+                </h3>
+                <p className="text-xs text-emerald-50/90 max-w-xl">
+                  5 din tak sabhi Studio tools free me use karein. 5 din pure hone ke baad app automatically lock ho jayega — aur aap jab chahe Cancel Subscription kar sakte hain.
                 </p>
               </div>
+              <button
+                type="button"
+                disabled={isStartingTrial || trialExhausted}
+                onClick={handleStartTrial}
+                className="px-5 py-3 rounded-2xl bg-white text-emerald-800 hover:bg-emerald-50 disabled:bg-white/40 disabled:text-white/90 disabled:cursor-not-allowed font-extrabold text-xs sm:text-sm shadow-md transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+              >
+                {isStartingTrial ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Starting Trial...</span>
+                  </>
+                ) : trialExhausted ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>Free Trial Already Used</span>
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4" />
+                    <span>Start 5-Day Free Trial</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         )}

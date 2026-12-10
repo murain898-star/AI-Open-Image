@@ -559,7 +559,29 @@ export function UpscaleView({
           {error && (
             <div className="p-4 bg-red-50 dark:bg-red-900/10 border border-red-100 dark:border-red-900/30 text-red-700 dark:text-red-400 rounded-xl text-sm flex gap-2.5 items-start">
               <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <div className="space-y-2 flex-1">
+                <p>{error}</p>
+                <div className="flex flex-wrap gap-2">
+                  {onOpenKeyModal && /api key|gemini/i.test(error) && (
+                    <button
+                      type="button"
+                      onClick={onOpenKeyModal}
+                      className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Add Gemini API Key
+                    </button>
+                  )}
+                  {/license/i.test(error) && (
+                    <button
+                      type="button"
+                      onClick={onRedirectToLicense}
+                      className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Activate License
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </div>

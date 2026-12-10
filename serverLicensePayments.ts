@@ -62,12 +62,27 @@ export interface LicenseBindingRecord {
   customerEmail: string;
   boundAt: string;
   lastVerifiedAt: string;
-  source: "razorpay" | "manual";
+  source: "razorpay" | "manual" | "trial";
+  cancelledAt?: string;
+}
+
+interface TrialClaimRecord {
+  trialKey: string;
+  deviceId: string;
+  deviceFingerprint: string;
+  ip: string;
+  userId: string;
+  customerEmail: string;
+  claimedAt: string;
+  expiresAt: string;
+  cancelledAt?: string;
 }
 
 interface LicenseStore {
   orders: LicenseOrderRecord[];
   bindings: Record<string, LicenseBindingRecord>;
+  trialClaims: TrialClaimRecord[];
+  cancelledKeys: Record<string, string>;
 }
 
 export const SERVER_LICENSE_PLANS: Record<LicenseTierId, ServerLicensePlan> = {
@@ -172,13 +187,21 @@ const SERVER_KNOWN_LICENSES: Record<
     expiresAt: "2026-12-31T23:59:59Z",
     features: ["Full Studio Access", "AI Outfit Swap", "Single-Computer Locked License"],
   },
+  "TRIAL-5DAYS-OPENIMAGE": {
+    type: "trial",
+    title: "5-Day Free Studio Trial",
+    expiresAt: "dynamic-5d",
+    features: ["5-Day Full AI Studio Access", "All Image, Poster & Video Tools", "Auto-Locks After 5 Days", "Single-Computer Locked License"],
+  },
   "TRIAL-7DAYS-OPENIMAGE": {
     type: "trial",
-    title: "7-Day Full Access Trial Pass",
-    expiresAt: "2026-12-31T23:59:59Z",
-    features: ["Standard Studio Access", "Try All Studio Features", "Single-Computer Locked License"],
+    title: "5-Day Free Studio Trial",
+    expiresAt: "dynamic-5d",
+    features: ["5-Day Full AI Studio Access", "All Image, Poster & Video Tools", "Auto-Locks After 5 Days", "Single-Computer Locked License"],
   },
 };
+
+const FREE_TRIAL_DAYS = 5;
 
 function isServerlessRuntime(): boolean {
   return Boolean(
@@ -199,7 +222,7 @@ function getStoreLocations(): { dataDir: string; storePath: string } {
   return { dataDir, storePath };
 }
 
-let inMemoryFallbackStore: LicenseStore = { orders: [], bindings: {} };
+let inMemoryFallbackStore: LicenseStore = { orders: [], bindings: {}, trialClaims: [], cancelledKeys: {} };
 
 function loadLicenseStore(): LicenseStore {
   try {
@@ -216,11 +239,16 @@ function loadLicenseStore(): LicenseStore {
           parsed.bindings && typeof parsed.bindings === "object" && !Array.isArray(parsed.bindings)
             ? parsed.bindings
             : {},
+        trialClaims: Array.isArray(parsed.trialClaims) ? parsed.trialClaims : [],
+        cancelledKeys:
+          parsed.cancelledKeys && typeof parsed.cancelledKeys === "object" && !Array.isArray(parsed.cancelledKeys)
+            ? parsed.cancelledKeys
+            : {},
       };
       inMemoryFallbackStore = loaded;
       return loaded;
     }
-    const initial: LicenseStore = { orders: [], bindings: {} };
+    const initial: LicenseStore = { orders: [], bindings: {}, trialClaims: [], cancelledKeys: {} };
     saveLicenseStore(initial);
     return initial;
   } catch (err) {
@@ -301,7 +329,7 @@ export function maskIp(ip: string): string {
   return ip;
 }
 
-function generateLicenseKeyForPlan(prefix: ServerLicensePlan["keyPrefix"]): string {
+function generateLicenseKeyForPlan(prefix: ServerLicensePlan["keyPrefix"] | "TRIAL"): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = crypto.randomBytes(8);
   let block1 = "";
@@ -330,9 +358,20 @@ export function timingSafeHexEquals(expectedHex: string, actualHex: string): boo
 function resolveLicenseMetadata(
   cleanKey: string,
   store: LicenseStore
-): { type: LicenseTierId | "trial"; title: string; expiresAt: string; features: string[]; source: "razorpay" | "manual" } | null {
+): { type: LicenseTierId | "trial"; title: string; expiresAt: string; features: string[]; source: "razorpay" | "manual" | "trial" } | null {
   if (SERVER_KNOWN_LICENSES[cleanKey]) {
-    return { ...SERVER_KNOWN_LICENSES[cleanKey], source: "manual" };
+    const known = SERVER_KNOWN_LICENSES[cleanKey];
+    const resolvedExpiresAt =
+      known.expiresAt === "dynamic-5d"
+        ? new Date(Date.now() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString()
+        : known.expiresAt;
+    return {
+      type: known.type,
+      title: known.title,
+      expiresAt: resolvedExpiresAt,
+      features: known.features,
+      source: known.type === "trial" ? "trial" : "manual",
+    };
   }
 
   const paidOrder = store.orders.find(
@@ -345,6 +384,38 @@ function resolveLicenseMetadata(
       expiresAt: paidOrder.issuedLicense.expiresAt,
       features: paidOrder.issuedLicense.features,
       source: "razorpay",
+    };
+  }
+
+  const trialClaim = store.trialClaims.find((c) => c.trialKey.toUpperCase() === cleanKey);
+  if (trialClaim) {
+    return {
+      type: "trial",
+      title: "5-Day Free Studio Trial",
+      expiresAt: trialClaim.expiresAt,
+      features: [
+        "5-Day Full AI Studio Access",
+        "All Image, Poster & Video Tools",
+        "Auto-Locks After 5 Days",
+        "Single-Computer & IP Locked",
+      ],
+      source: "trial",
+    };
+  }
+
+  const trialPattern = /^OI-TRIAL-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+  if (trialPattern.test(cleanKey) && isServerlessRuntime()) {
+    return {
+      type: "trial",
+      title: "5-Day Free Studio Trial",
+      expiresAt: new Date(Date.now() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+      features: [
+        "5-Day Full AI Studio Access",
+        "All Image, Poster & Video Tools",
+        "Auto-Locks After 5 Days",
+        "Single-Computer & IP Locked",
+      ],
+      source: "trial",
     };
   }
 
@@ -363,6 +434,12 @@ function resolveLicenseMetadata(
   return null;
 }
 
+function isLicenseExpired(expiresAt: string): boolean {
+  if (!expiresAt || expiresAt === "never") return false;
+  const expMs = Date.parse(expiresAt);
+  return !Number.isNaN(expMs) && expMs <= Date.now();
+}
+
 function verifyOrBindComputerLicense(params: {
   cleanKey: string;
   clientIp: string;
@@ -375,6 +452,8 @@ function verifyOrBindComputerLicense(params: {
 }): {
   ok: boolean;
   lockedToOtherDevice?: boolean;
+  expired?: boolean;
+  cancelled?: boolean;
   boundIpMasked?: string;
   boundLabel?: string;
   error?: string;
@@ -399,25 +478,38 @@ function verifyOrBindComputerLicense(params: {
   }
 
   const store = loadLicenseStore();
+
+  if (store.cancelledKeys[cleanKey] || store.bindings[cleanKey]?.cancelledAt) {
+    return {
+      ok: false,
+      cancelled: true,
+      error: "Aapka subscription/license cancel ho chuka hai aur app lock hai. Continue karne ke liye naya license activate karein.",
+    };
+  }
+
+  const existing = store.bindings[cleanKey];
   const meta = resolveLicenseMetadata(cleanKey, store);
-  if (!meta) {
+  if (!meta && !existing) {
     return {
       ok: false,
       error: "Invalid License Key. Please verify your key or purchase a valid license.",
     };
   }
 
-  if (meta.expiresAt !== "never") {
-    const expMs = Date.parse(meta.expiresAt);
-    if (!Number.isNaN(expMs) && expMs < Date.now()) {
-      return {
-        ok: false,
-        error: "This license has expired. Please renew or purchase a new license.",
-      };
-    }
+  const effectiveType = existing?.licenseType || meta!.type;
+  const effectiveExpiresAt = existing?.expiresAt || meta!.expiresAt;
+
+  if (isLicenseExpired(effectiveExpiresAt)) {
+    return {
+      ok: false,
+      expired: true,
+      error:
+        effectiveType === "trial"
+          ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app lock ho gaya hai. Continue karne ke liye Monthly, Annual ya Lifetime plan activate karein."
+          : "Aapka license expire ho chuka hai aur app lock ho gaya hai. Kripya renew ya naya license activate karein.",
+    };
   }
 
-  const existing = store.bindings[cleanKey];
   const nowIso = new Date().toISOString();
 
   if (existing) {
@@ -467,13 +559,14 @@ function verifyOrBindComputerLicense(params: {
     };
   }
 
+  const resolvedMeta = meta!;
   const safeLabel = deviceLabel || "Authorized Computer";
   const newBinding: LicenseBindingRecord = {
     licenseKey: cleanKey,
-    licenseType: meta.type,
-    title: meta.title,
-    expiresAt: meta.expiresAt,
-    features: meta.features,
+    licenseType: resolvedMeta.type,
+    title: resolvedMeta.title,
+    expiresAt: resolvedMeta.expiresAt,
+    features: resolvedMeta.features,
     boundIp: clientIp,
     boundDeviceId: deviceId,
     boundFingerprint: deviceFingerprint,
@@ -482,10 +575,22 @@ function verifyOrBindComputerLicense(params: {
     customerEmail,
     boundAt: nowIso,
     lastVerifiedAt: nowIso,
-    source: meta.source,
+    source: resolvedMeta.source,
   };
 
   store.bindings[cleanKey] = newBinding;
+  if (resolvedMeta.type === "trial") {
+    store.trialClaims.push({
+      trialKey: cleanKey,
+      deviceId,
+      deviceFingerprint,
+      ip: clientIp,
+      userId: userId || "guest",
+      customerEmail,
+      claimedAt: nowIso,
+      expiresAt: resolvedMeta.expiresAt,
+    });
+  }
   saveLicenseStore(store);
 
   return {
@@ -494,11 +599,11 @@ function verifyOrBindComputerLicense(params: {
     boundLabel: safeLabel,
     license: {
       key: cleanKey,
-      type: meta.type,
-      title: meta.title,
-      expiresAt: meta.expiresAt,
+      type: resolvedMeta.type,
+      title: resolvedMeta.title,
+      expiresAt: resolvedMeta.expiresAt,
       issuedTo: customerEmail || undefined,
-      features: meta.features,
+      features: resolvedMeta.features,
       boundIpMasked: maskIp(clientIp),
       boundDeviceLabel: safeLabel,
       boundAt: nowIso,
@@ -509,6 +614,8 @@ function verifyOrBindComputerLicense(params: {
 export function verifyGenerationRequestLicense(req: ServerRequestLike): {
   allowed: boolean;
   statusCode?: number;
+  expired?: boolean;
+  cancelled?: boolean;
   error?: string;
 } {
   const licenseKey = cleanString(req.headers["x-license-key"], 128).toUpperCase();
@@ -538,6 +645,8 @@ export function verifyGenerationRequestLicense(req: ServerRequestLike): {
     return {
       allowed: false,
       statusCode: 403,
+      expired: check.expired,
+      cancelled: check.cancelled,
       error: check.error || "License verification failed for this computer.",
     };
   }
@@ -603,9 +712,11 @@ export function handleActivateLicense(req: ServerRequestLike, res: ServerRespons
     });
 
     if (!result.ok || !result.license) {
-      return res.status(result.lockedToOtherDevice ? 403 : 400).json({
+      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled ? 403 : 400).json({
         valid: false,
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
+        expired: Boolean(result.expired),
+        cancelled: Boolean(result.cancelled),
         boundIpMasked: result.boundIpMasked,
         boundLabel: result.boundLabel,
         error: result.error || "License activation failed.",
@@ -651,9 +762,11 @@ export function handleVerifyLicenseSession(req: ServerRequestLike, res: ServerRe
     });
 
     if (!result.ok || !result.license) {
-      return res.status(result.lockedToOtherDevice ? 403 : 400).json({
+      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled ? 403 : 400).json({
         valid: false,
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
+        expired: Boolean(result.expired),
+        cancelled: Boolean(result.cancelled),
         boundIpMasked: result.boundIpMasked,
         boundLabel: result.boundLabel,
         error: result.error || "License is not valid for this computer.",
@@ -669,6 +782,203 @@ export function handleVerifyLicenseSession(req: ServerRequestLike, res: ServerRe
     return res.status(500).json({
       valid: false,
       error: err?.message || "Session verification failed.",
+    });
+  }
+}
+
+export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponseLike): any {
+  try {
+    const deviceId = cleanString(req.body?.deviceId, 128);
+    const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const deviceLabel = cleanString(req.body?.deviceLabel, 120) || "Authorized Computer";
+    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const userId = cleanString(req.body?.userId, 128) || "guest";
+
+    if (!deviceId || deviceId.length < 6 || !deviceFingerprint || deviceFingerprint.length < 6) {
+      return res.status(400).json({
+        valid: false,
+        error: "Computer identity verification failed. Please reload the page and try again.",
+      });
+    }
+
+    const clientIp = getClientIp(req);
+    const normalizedEmail = customerEmail.toLowerCase();
+    const store = loadLicenseStore();
+
+    const existingClaim = store.trialClaims.find((claim) => {
+      const sameDevice = claim.deviceId === deviceId || claim.deviceFingerprint === deviceFingerprint;
+      const sameIp = clientIp !== "unknown" && claim.ip === clientIp;
+      const sameEmail = normalizedEmail && claim.customerEmail.toLowerCase() === normalizedEmail;
+      const sameUser =
+        userId !== "guest" && userId !== "local_demo_user" && claim.userId === userId;
+      return sameDevice || sameIp || sameEmail || sameUser;
+    });
+
+    if (existingClaim) {
+      const existingBinding = store.bindings[existingClaim.trialKey];
+      const existingCancelled = Boolean(
+        existingClaim.cancelledAt ||
+          store.cancelledKeys[existingClaim.trialKey] ||
+          existingBinding?.cancelledAt
+      );
+      const effectiveExpiresAt = existingBinding?.expiresAt || existingClaim.expiresAt;
+      const existingExpired =
+        isLicenseExpired(existingClaim.expiresAt) ||
+        (existingBinding?.expiresAt ? isLicenseExpired(existingBinding.expiresAt) : false);
+      const sameExactComputer =
+        existingClaim.deviceId === deviceId && existingClaim.deviceFingerprint === deviceFingerprint;
+
+      if (!existingCancelled && !existingExpired && sameExactComputer) {
+        const trialLicense: IssuedLicenseInfo = {
+          key: existingClaim.trialKey,
+          type: "trial",
+          title: "5-Day Free Studio Trial",
+          expiresAt: effectiveExpiresAt,
+          issuedTo: existingClaim.customerEmail || undefined,
+          features: existingBinding?.features || [
+            "5-Day Full AI Studio Access",
+            "All Image, Poster & Video Tools",
+            "Auto-Locks After 5 Days",
+            "Single-Computer & IP Locked",
+          ],
+          boundIpMasked: maskIp(existingBinding?.boundIp || existingClaim.ip),
+          boundDeviceLabel: existingBinding?.boundLabel || deviceLabel,
+          boundAt: existingClaim.claimedAt,
+        };
+        return res.json({
+          valid: true,
+          alreadyActive: true,
+          license: trialLicense,
+          clientIpMasked: maskIp(existingBinding?.boundIp || existingClaim.ip),
+        });
+      }
+
+      return res.status(403).json({
+        valid: false,
+        trialUsed: true,
+        trialExpired: existingExpired,
+        cancelled: existingCancelled,
+        error: existingCancelled
+          ? "Aapka 5-Day Free Trial cancel kiya ja chuka hai. App unlock karne ke liye Monthly, Annual ya Lifetime license plan activate karein."
+          : "Aapka 5-Day Free Trial is computer/account par pehle hi use/expire ho chuka hai. App unlock karne ke liye license plan kharidein.",
+      });
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const trialKey = generateLicenseKeyForPlan("TRIAL");
+    const features = [
+      "5-Day Full AI Studio Access",
+      "All Image, Poster & Video Tools",
+      "Auto-Locks After 5 Days",
+      "Single-Computer & IP Locked",
+    ];
+
+    const trialLicense: IssuedLicenseInfo = {
+      key: trialKey,
+      type: "trial",
+      title: "5-Day Free Studio Trial",
+      expiresAt,
+      issuedTo: customerEmail || undefined,
+      features,
+      boundIpMasked: maskIp(clientIp),
+      boundDeviceLabel: deviceLabel,
+      boundAt: nowIso,
+    };
+
+    store.bindings[trialKey] = {
+      licenseKey: trialKey,
+      licenseType: "trial",
+      title: "5-Day Free Studio Trial",
+      expiresAt,
+      features,
+      boundIp: clientIp,
+      boundDeviceId: deviceId,
+      boundFingerprint: deviceFingerprint,
+      boundLabel: deviceLabel,
+      userId,
+      customerEmail,
+      boundAt: nowIso,
+      lastVerifiedAt: nowIso,
+      source: "trial",
+    };
+
+    store.trialClaims.push({
+      trialKey,
+      deviceId,
+      deviceFingerprint,
+      ip: clientIp,
+      userId,
+      customerEmail,
+      claimedAt: nowIso,
+      expiresAt,
+    });
+
+    saveLicenseStore(store);
+
+    return res.json({
+      valid: true,
+      license: trialLicense,
+      clientIpMasked: maskIp(clientIp),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      valid: false,
+      error: err?.message || "Failed to start 5-day free trial.",
+    });
+  }
+}
+
+export function handleCancelLicense(req: ServerRequestLike, res: ServerResponseLike): any {
+  try {
+    const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
+    const deviceId = cleanString(req.body?.deviceId, 128);
+    const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const userId = cleanString(req.body?.userId, 128);
+
+    if (!cleanKey) {
+      return res.status(400).json({ cancelled: false, error: "License key missing." });
+    }
+
+    const store = loadLicenseStore();
+    const existing = store.bindings[cleanKey];
+    if (existing) {
+      const ownerMatch =
+        existing.boundDeviceId === deviceId ||
+        existing.boundFingerprint === deviceFingerprint ||
+        (userId && existing.userId === userId);
+      if (!ownerMatch) {
+        return res.status(403).json({
+          cancelled: false,
+          error: "Ye subscription sirf usi computer ya account se cancel ho sakta hai jahan activate hai.",
+        });
+      }
+      existing.cancelledAt = new Date().toISOString();
+      store.bindings[cleanKey] = existing;
+    }
+
+    const nowIso = new Date().toISOString();
+    store.cancelledKeys[cleanKey] = nowIso;
+
+    store.trialClaims = store.trialClaims.map((claim) =>
+      claim.trialKey.toUpperCase() === cleanKey
+        ? { ...claim, cancelledAt: nowIso }
+        : claim
+    );
+
+    saveLicenseStore(store);
+
+    return res.json({
+      cancelled: true,
+      key: cleanKey,
+      cancelledAt: nowIso,
+      message: "Aapka subscription cancel kar diya gaya hai aur studio lock ho gaya hai.",
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      cancelled: false,
+      error: err?.message || "Failed to cancel subscription.",
     });
   }
 }
@@ -949,6 +1259,8 @@ export function registerLicensePaymentRoutes(app: Express): void {
     if (action === "plans" && method === "GET") return handleGetLicensePlans(req, res);
     if (action === "activate" && method === "POST") return handleActivateLicense(req, res);
     if (action === "verify-session" && method === "POST") return handleVerifyLicenseSession(req, res);
+    if (action === "start-trial" && method === "POST") return handleStartFreeTrial(req, res);
+    if (action === "cancel" && method === "POST") return handleCancelLicense(req, res);
     if (action === "create-order" && method === "POST") return handleCreateLicenseOrder(req, res);
     if (action === "verify-payment" && method === "POST") return handleVerifyLicensePayment(req, res);
     return res.status(404).json({ error: "License endpoint not found." });
@@ -958,6 +1270,8 @@ export function registerLicensePaymentRoutes(app: Express): void {
   app.get("/api/license/plans", (req: Request, res: Response) => handleGetLicensePlans(req, res));
   app.post("/api/license/activate", (req: Request, res: Response) => handleActivateLicense(req, res));
   app.post("/api/license/verify-session", (req: Request, res: Response) => handleVerifyLicenseSession(req, res));
+  app.post("/api/license/start-trial", (req: Request, res: Response) => handleStartFreeTrial(req, res));
+  app.post("/api/license/cancel", (req: Request, res: Response) => handleCancelLicense(req, res));
   app.post("/api/license/create-order", (req: Request, res: Response) => handleCreateLicenseOrder(req, res));
   app.post("/api/license/verify-payment", (req: Request, res: Response) => handleVerifyLicensePayment(req, res));
 }

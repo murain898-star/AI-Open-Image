@@ -144,7 +144,7 @@ interface StudioCreatorViewProps {
   onOrderPrint?: (imageUrl: string) => void;
 }
 
-const compressUploadedImage = (file: File, maxDimension = 1200, quality = 0.85): Promise<string> => {
+const compressUploadedImage = (file: File, maxDimension = 896, quality = 0.80): Promise<string> => {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -219,7 +219,7 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
     if (target === 'subject') {
       const fileList: File[] = Array.from(files);
       const compressedList = await Promise.all(
-        fileList.map((file) => compressUploadedImage(file, 1200, 0.85))
+        fileList.map((file) => compressUploadedImage(file, 896, 0.80))
       );
       setForm((prev) => ({
         ...prev,
@@ -227,7 +227,7 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
       }));
     } else {
       const file: File = files[0];
-      const compressed = await compressUploadedImage(file, 1200, 0.85);
+      const compressed = await compressUploadedImage(file, 896, 0.80);
       if (target === 'secondary') {
         setForm((prev) => ({ ...prev, secondaryImage: compressed }));
       } else {
@@ -613,11 +613,33 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
               exit={{ opacity: 0, y: -10 }}
               className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 flex items-start justify-between gap-3 text-red-900 dark:text-red-200 text-xs shadow-xs"
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-2.5 flex-1">
                 <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                <p className="font-medium">{errorMsg}</p>
+                <div className="space-y-2">
+                  <p className="font-medium leading-relaxed">{errorMsg}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {onOpenKeyModal && /api key|leaked|billing|quota|permission|401|403|429/i.test(errorMsg) && (
+                      <button
+                        type="button"
+                        onClick={onOpenKeyModal}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold text-[11px] cursor-pointer transition-colors"
+                      >
+                        API Key & Billing Setup
+                      </button>
+                    )}
+                    {/license|computer|ip address/i.test(errorMsg) && (
+                      <button
+                        type="button"
+                        onClick={onNavigateToLicense}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px] cursor-pointer transition-colors"
+                      >
+                        Open License
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-              <button onClick={() => setErrorMsg(null)} className="text-red-500 hover:text-red-700 cursor-pointer">
+              <button onClick={() => setErrorMsg(null)} className="text-red-500 hover:text-red-700 cursor-pointer shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </motion.div>

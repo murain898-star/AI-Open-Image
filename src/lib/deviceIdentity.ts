@@ -115,6 +115,12 @@ export function getDeviceAuthHeaders(): Record<string, string> {
           headers['x-user-email'] = String(parsedUser.email).trim();
         }
       }
+      if (!headers['x-user-email']) {
+        const activeEmail = localStorage.getItem('fashion_ai_active_email');
+        if (activeEmail && activeEmail.trim()) {
+          headers['x-user-email'] = activeEmail.trim();
+        }
+      }
     } catch {}
   }
 

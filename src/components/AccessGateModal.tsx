@@ -9,13 +9,17 @@ import {
   CreditCard,
   RefreshCw,
   Crown,
-  ExternalLink
+  ExternalLink,
+  Sparkles,
+  Zap
 } from 'lucide-react';
 import {
   LicenseInfo,
   LICENSE_PLANS,
   LicensePlan,
-  activateLicenseOnServer
+  activateLicenseOnServer,
+  startFreeTrialOnServer,
+  hasUsedFreeTrialLocally
 } from '../lib/licenseUtils';
 import { initiateLicenseRazorpayPayment, RazorpayCheckoutError } from '../lib/razorpayCheckout';
 import { GeminiKeyManager } from './GeminiKeyManager';
@@ -23,6 +27,7 @@ import { GeminiKeyManager } from './GeminiKeyManager';
 interface AccessGateModalProps {
   isLicensed: boolean;
   hasApiKey: boolean;
+  hasUsedTrial?: boolean;
   onLicenseActivated: (info: LicenseInfo) => void;
   onKeyUpdated: (key: string | null) => void;
   onNavigateToLicenseView: () => void;
@@ -35,6 +40,7 @@ interface AccessGateModalProps {
 export function AccessGateModal({
   isLicensed,
   hasApiKey,
+  hasUsedTrial = false,
   onLicenseActivated,
   onKeyUpdated,
   onNavigateToLicenseView,
@@ -46,9 +52,15 @@ export function AccessGateModal({
   const [licenseInput, setLicenseInput] = useState('');
   const [licenseError, setLicenseError] = useState<string | null>(externalError);
   const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
+  const [isStartingTrial, setIsStartingTrial] = useState(false);
+  const [trialExhausted, setTrialExhausted] = useState<boolean>(() => hasUsedTrial || hasUsedFreeTrialLocally());
   const [processingPlanId, setProcessingPlanId] = useState<string | null>(null);
   const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
   const [activeStepTab, setActiveStepTab] = useState<'license' | 'api'>(!isLicensed ? 'license' : 'api');
+
+  useEffect(() => {
+    if (hasUsedTrial) setTrialExhausted(true);
+  }, [hasUsedTrial]);
 
   useEffect(() => {
     if (externalError) {
@@ -61,6 +73,31 @@ export function AccessGateModal({
       setActiveStepTab('license');
     }
   }, [isLicensed]);
+
+  const handleStartFreeTrial = async () => {
+    if (isStartingTrial || trialExhausted) return;
+    setIsStartingTrial(true);
+    setLicenseError(null);
+
+    const res = await startFreeTrialOnServer({
+      userEmail,
+      userId,
+    });
+
+    if (!res.valid || !res.info) {
+      if (res.trialUsed) setTrialExhausted(true);
+      setLicenseError(res.error || '5-Day Free Trial activate nahi ho paya.');
+      setIsStartingTrial(false);
+      return;
+    }
+
+    setTrialExhausted(true);
+    onLicenseActivated(res.info);
+    setIsStartingTrial(false);
+    if (!hasApiKey) {
+      setActiveStepTab('api');
+    }
+  };
 
   // Step 1: Server-side License & Single-Computer IP Validation
   const handleApplyLicense = async (e: React.FormEvent) => {
@@ -234,6 +271,42 @@ export function AccessGateModal({
                 </div>
               ) : (
                 <div className="space-y-6">
+                  {/* 5-Day Free Trial CTA */}
+                  <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-700 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-100">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                        <span>5-Day Free Trial · ₹0</span>
+                      </div>
+                      <p className="text-xs font-bold">
+                        5 din free me try karein — trial khatam hone ke baad app automatically lock ho jayega.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isStartingTrial || trialExhausted}
+                      onClick={handleStartFreeTrial}
+                      className="px-4 py-2.5 rounded-xl bg-white text-emerald-800 hover:bg-emerald-50 disabled:bg-white/35 disabled:text-white/90 disabled:cursor-not-allowed font-extrabold text-xs shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      {isStartingTrial ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Starting...</span>
+                        </>
+                      ) : trialExhausted ? (
+                        <>
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Trial Used</span>
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>Start 5-Day Free Trial</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
                   {/* Buy License via Razorpay */}
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">

@@ -107,13 +107,59 @@ export const KNOWN_LICENSES: Record<string, { type: 'lifetime' | 'annual' | 'mon
     expiresAt: '2026-12-31T23:59:59Z',
     features: ['Full Studio Access', 'AI Outfit Swap', 'Single-Computer Locked License']
   },
+  'TRIAL-5DAYS-OPENIMAGE': {
+    type: 'trial',
+    title: '5-Day Free Studio Trial',
+    expiresAt: 'dynamic-5d',
+    features: ['5-Day Full AI Studio Access', 'All Image, Poster & Video Tools', 'Auto-Locks After 5 Days', 'Single-Computer Locked License']
+  },
   'TRIAL-7DAYS-OPENIMAGE': {
     type: 'trial',
-    title: '7-Day Full Access Trial Pass',
-    expiresAt: '2026-12-31T23:59:59Z',
-    features: ['Standard Studio Access', 'Try All Studio Features', 'Single-Computer Locked License']
+    title: '5-Day Free Studio Trial',
+    expiresAt: 'dynamic-5d',
+    features: ['5-Day Full AI Studio Access', 'All Image, Poster & Video Tools', 'Auto-Locks After 5 Days', 'Single-Computer Locked License']
   }
 };
+
+const TRIAL_USED_STORAGE_KEY = 'fashion_ai_trial_used';
+
+export function hasUsedFreeTrialLocally(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(TRIAL_USED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function markFreeTrialUsedLocally(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(TRIAL_USED_STORAGE_KEY, 'true');
+  } catch {}
+}
+
+export function isLicenseExpired(info?: Pick<LicenseInfo, 'expiresAt'> | null): boolean {
+  if (!info || !info.expiresAt || info.expiresAt === 'never') return false;
+  const expMs = Date.parse(info.expiresAt);
+  return !Number.isNaN(expMs) && expMs <= Date.now();
+}
+
+export function getLicenseRemainingLabel(info?: Pick<LicenseInfo, 'expiresAt' | 'type'> | null): string {
+  if (!info) return 'Inactive';
+  if (info.expiresAt === 'never') return 'Lifetime Validity (Never Expires)';
+  const expMs = Date.parse(info.expiresAt);
+  if (Number.isNaN(expMs)) return info.expiresAt;
+  const diffMs = expMs - Date.now();
+  if (diffMs <= 0) return 'Expired (Locked)';
+  const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days >= 1) {
+    return `${days} day${days > 1 ? 's' : ''}${hours > 0 && days < 5 ? ` ${hours} hr${hours > 1 ? 's' : ''}` : ''} remaining (until ${new Date(expMs).toLocaleDateString()})`;
+  }
+  return `${Math.max(1, totalHours)} hour${totalHours > 1 ? 's' : ''} remaining`;
+}
 
 /**
  * Validates a license key string format locally.
@@ -127,19 +173,23 @@ export function validateLicenseKey(rawKey: string): { valid: boolean; info?: Lic
 
   if (KNOWN_LICENSES[clean]) {
     const meta = KNOWN_LICENSES[clean];
+    const resolvedExpiresAt =
+      meta.expiresAt === 'dynamic-5d'
+        ? new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
+        : meta.expiresAt;
     return {
       valid: true,
       info: {
         key: clean,
         type: meta.type,
         title: meta.title,
-        expiresAt: meta.expiresAt,
+        expiresAt: resolvedExpiresAt,
         features: meta.features
       }
     };
   }
 
-  const pattern = /^OI-(PRO|ANNUAL|LIFETIME|STUDIO)-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+  const pattern = /^OI-(PRO|ANNUAL|LIFETIME|STUDIO|TRIAL)-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
   if (pattern.test(clean)) {
     const parts = clean.split('-');
     const tier = parts[1];
@@ -147,10 +197,18 @@ export function validateLicenseKey(rawKey: string): { valid: boolean; info?: Lic
       valid: true,
       info: {
         key: clean,
-        type: tier === 'LIFETIME' ? 'lifetime' : tier === 'ANNUAL' ? 'annual' : 'monthly',
-        title: `Verified ${tier} AI Studio License`,
-        expiresAt: tier === 'LIFETIME' ? 'never' : '2027-12-31T23:59:59Z',
-        features: ['Full Image Studio', 'Multi-Outfit Swap', 'Single-Computer & IP Locked Security']
+        type: tier === 'LIFETIME' ? 'lifetime' : tier === 'ANNUAL' ? 'annual' : tier === 'TRIAL' ? 'trial' : 'monthly',
+        title: tier === 'TRIAL' ? '5-Day Free Studio Trial' : `Verified ${tier} AI Studio License`,
+        expiresAt:
+          tier === 'LIFETIME'
+            ? 'never'
+            : tier === 'TRIAL'
+              ? new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
+              : '2027-12-31T23:59:59Z',
+        features:
+          tier === 'TRIAL'
+            ? ['5-Day Full AI Studio Access', 'Auto-Locks After 5 Days', 'Single-Computer & IP Locked']
+            : ['Full Image Studio', 'Multi-Outfit Swap', 'Single-Computer & IP Locked Security']
       }
     };
   }
@@ -169,6 +227,8 @@ export async function activateLicenseOnServer(params: {
   valid: boolean;
   info?: LicenseInfo;
   lockedToOtherDevice?: boolean;
+  expired?: boolean;
+  cancelled?: boolean;
   error?: string;
 }> {
   try {
@@ -189,6 +249,8 @@ export async function activateLicenseOnServer(params: {
       return {
         valid: false,
         lockedToOtherDevice: Boolean(data?.lockedToOtherDevice),
+        expired: Boolean(data?.expired),
+        cancelled: Boolean(data?.cancelled),
         error: data?.error || 'License could not be activated on this computer.',
       };
     }
@@ -201,6 +263,89 @@ export async function activateLicenseOnServer(params: {
   }
 }
 
+export async function startFreeTrialOnServer(params: {
+  userEmail?: string;
+  userId?: string;
+}): Promise<{
+  valid: boolean;
+  info?: LicenseInfo;
+  trialUsed?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/license?action=start-trial', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: getOrCreateDeviceId(),
+        deviceFingerprint: getDeviceFingerprint(),
+        deviceLabel: getDeviceLabel(),
+        userEmail: params.userEmail || '',
+        userId: params.userId || '',
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.valid || !data?.license) {
+      if (data?.trialUsed) {
+        markFreeTrialUsedLocally();
+      }
+      return {
+        valid: false,
+        trialUsed: Boolean(data?.trialUsed),
+        error: data?.error || '5-Day Free Trial activate nahi ho paya.',
+      };
+    }
+    markFreeTrialUsedLocally();
+    return { valid: true, info: data.license as LicenseInfo };
+  } catch (err: any) {
+    return {
+      valid: false,
+      error: err?.message || 'Network error while starting 5-Day Free Trial.',
+    };
+  }
+}
+
+export async function cancelLicenseOnServer(params: {
+  licenseKey: string;
+  userEmail?: string;
+  userId?: string;
+}): Promise<{
+  cancelled: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/license?action=cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: params.licenseKey.trim().toUpperCase(),
+        deviceId: getOrCreateDeviceId(),
+        deviceFingerprint: getDeviceFingerprint(),
+        deviceLabel: getDeviceLabel(),
+        userEmail: params.userEmail || '',
+        userId: params.userId || '',
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.cancelled) {
+      return {
+        cancelled: false,
+        error: data?.error || 'Subscription cancel nahi ho paya.',
+      };
+    }
+    return {
+      cancelled: true,
+      message: data.message || 'Subscription successfully cancel kar diya gaya hai.',
+    };
+  } catch (err: any) {
+    return {
+      cancelled: false,
+      error: err?.message || 'Network error while cancelling subscription.',
+    };
+  }
+}
+
 export async function verifyLicenseSessionOnServer(params: {
   licenseKey: string;
   userEmail?: string;
@@ -209,6 +354,8 @@ export async function verifyLicenseSessionOnServer(params: {
   valid: boolean;
   info?: LicenseInfo;
   lockedToOtherDevice?: boolean;
+  expired?: boolean;
+  cancelled?: boolean;
   error?: string;
 }> {
   try {
@@ -229,7 +376,9 @@ export async function verifyLicenseSessionOnServer(params: {
       return {
         valid: false,
         lockedToOtherDevice: Boolean(data?.lockedToOtherDevice),
-        error: data?.error || 'License is locked to another computer.',
+        expired: Boolean(data?.expired),
+        cancelled: Boolean(data?.cancelled),
+        error: data?.error || 'License is locked or expired on this computer.',
       };
     }
     return { valid: true, info: data.license as LicenseInfo };

@@ -267,6 +267,8 @@ async function startServer() {
         return res.status(licenseGuard.statusCode || 403).json({
           error: licenseGuard.error,
           code: "LICENSE_DEVICE_LOCKED",
+          expired: Boolean(licenseGuard.expired),
+          cancelled: Boolean(licenseGuard.cancelled),
         });
       }
       const { 
@@ -335,12 +337,20 @@ async function startServer() {
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
       });
 
-      // Multimodal Vision Inspection of uploaded photos using gemini-3.6-flash
+      const visionModels = [
+        'gemini-2.5-flash',
+        'gemini-4-hydrogen',
+        'gemini-3.6-flash',
+        'gemini-flash-latest'
+      ];
+
+      // Multimodal Vision Inspection of uploaded photos
       if (imageParts.length > 0) {
-        try {
-          console.log(`[Studio Gen] Inspecting ${imageParts.length} images with Gemini 3.6 Flash Multimodal Vision (${normalizedMode} mode)...`);
-          const visionInstruction = normalizedMode === 'fashion'
-            ? `You are an expert haute-couture fashion catalog director. Analyze the provided photos:
+        for (const vModel of visionModels) {
+          try {
+            console.log(`[Studio Gen] Inspecting ${imageParts.length} images with ${vModel} (${normalizedMode} mode)...`);
+            const visionInstruction = normalizedMode === 'fashion'
+              ? `You are an expert haute-couture fashion catalog director. Analyze the provided photos:
 1. Examine the garment photo: What is the exact attire (e.g. traditional Indian Saree, Lehenga, Kurti)? Capture the EXACT base color, fabric texture (silk, cotton, georgette), specific motifs (floral, geometric, plain), gold/silver zari embroidery, border width and design, and blouse color.
 2. Examine the model reference face (if provided): Ethnicity, facial structure, smile, hair, jewelry.
 3. Examine the background reference (if provided): Setting and lighting.
@@ -349,7 +359,7 @@ Respond concisely with:
 GARMENT: <ultra-specific garment details including precise color, motifs, borders, fabric, and blouse>
 MODEL: <model face features, smile, hair, jewelry>
 BACKGROUND: <exact background setting>`
-            : `You are an expert commercial photography and visual director. Analyze every uploaded reference photo carefully:
+              : `You are an expert commercial photography and visual director. Analyze every uploaded reference photo carefully:
 1. Identify the main product, object, person, or primary subject in the photo(s): Capture exact shape, material, surface texture, colors, logo/label text if any, proportions, and distinctive details so an image generator can preserve the exact subject faithfully.
 2. If a secondary person/hand/style reference is shown, describe it accurately.
 3. If a background/environment reference is shown, describe its setting, surfaces, lighting, and atmosphere.
@@ -359,34 +369,59 @@ SUBJECT: <ultra-specific description of the primary uploaded product/object/subj
 MODEL: <any secondary person, hand, or styling detail if shown, otherwise "none">
 BACKGROUND: <exact background environment if shown, otherwise "none">`;
 
-          const visionRes = await ai.models.generateContent({
-            model: 'gemini-3.6-flash',
-            contents: {
-              parts: [
-                ...imageParts,
-                { text: visionInstruction }
-              ]
+            const visionRes = await ai.models.generateContent({
+              model: vModel,
+              contents: {
+                parts: [
+                  ...imageParts,
+                  { text: visionInstruction }
+                ]
+              }
+            });
+
+            const visionText = visionRes.text || "";
+            console.log(`[Studio Gen] Vision Analysis complete (${vModel}):`, visionText.slice(0, 180));
+
+            const sMatch = visionText.match(/SUBJECT:\s*([^\n\r]+)/i);
+            if (sMatch) analyzedSubjectDetails = sMatch[1].trim();
+
+            const gMatch = visionText.match(/GARMENT:\s*([^\n\r]+)/i);
+            if (gMatch) analyzedGarmentDetails = gMatch[1].trim();
+
+            const mMatch = visionText.match(/MODEL:\s*([^\n\r]+)/i);
+            if (mMatch && mMatch[1].trim().toLowerCase() !== 'none') analyzedModelDetails = mMatch[1].trim();
+
+            const bMatch = visionText.match(/BACKGROUND:\s*([^\n\r]+)/i);
+            if (bMatch && bMatch[1].trim().toLowerCase() !== 'none') analyzedBgDetails = bMatch[1].trim();
+
+            analyzedPrompt = visionText;
+            break;
+          } catch (visionErr: any) {
+            const vMsg = visionErr?.message || "";
+            if (
+              vMsg.includes("API_KEY_INVALID") ||
+              vMsg.includes("API key not valid") ||
+              vMsg.includes("reported as leaked") ||
+              vMsg.includes("PERMISSION_DENIED")
+            ) {
+              geminiLastError = visionErr;
+              break;
             }
-          });
+            console.warn(`[Studio Gen] Vision ${vModel} fallback note:`, vMsg.slice(0, 120) || visionErr);
+          }
+        }
+      }
 
-          const visionText = visionRes.text || "";
-          console.log(`[Studio Gen] Vision Analysis complete:`, visionText.slice(0, 180));
-
-          const sMatch = visionText.match(/SUBJECT:\s*([^\n\r]+)/i);
-          if (sMatch) analyzedSubjectDetails = sMatch[1].trim();
-
-          const gMatch = visionText.match(/GARMENT:\s*([^\n\r]+)/i);
-          if (gMatch) analyzedGarmentDetails = gMatch[1].trim();
-
-          const mMatch = visionText.match(/MODEL:\s*([^\n\r]+)/i);
-          if (mMatch && mMatch[1].trim().toLowerCase() !== 'none') analyzedModelDetails = mMatch[1].trim();
-
-          const bMatch = visionText.match(/BACKGROUND:\s*([^\n\r]+)/i);
-          if (bMatch && bMatch[1].trim().toLowerCase() !== 'none') analyzedBgDetails = bMatch[1].trim();
-
-          analyzedPrompt = visionText;
-        } catch (visionErr: any) {
-          console.warn(`[Studio Gen] Gemini 3.6 Flash vision analysis note:`, visionErr?.message?.slice(0, 120) || visionErr);
+      if (geminiLastError) {
+        const rawErrMsg = geminiLastError?.message || "";
+        if (rawErrMsg.includes("reported as leaked")) {
+          return res.status(403).json({ error: "Ye Gemini API key Google ne block kar di hai kyunki ye key leak ho chuki thi. Kripya Google AI Studio se nayi API key banakar save karein." });
+        }
+        if (rawErrMsg.includes("API_KEY_INVALID") || rawErrMsg.includes("API key not valid")) {
+          return res.status(401).json({ error: "Aapki Gemini API key invalid ya expire ho chuki hai. Kripya API Key Setup me sahi key dalein." });
+        }
+        if (rawErrMsg.includes("PERMISSION_DENIED")) {
+          return res.status(403).json({ error: "Is Gemini API key par permission denied hai. Kripya Google AI Studio se ek fresh key banakar save karein." });
         }
       }
 
@@ -394,7 +429,7 @@ BACKGROUND: <exact background environment if shown, otherwise "none">`;
 
       let finalStudioPrompt = "";
       if (normalizedMode === 'fashion') {
-        const garmentDescription = analyzedGarmentDetails || (garmentType && garmentType !== 'Auto' ? `${garmentType} outfit` : `traditional Indian pinkish-red silk saree with intricate golden leaf and floral motifs, gold zari borders, draped elegantly over the shoulder`);
+        const garmentDescription = analyzedGarmentDetails || (garmentType && garmentType !== 'Auto' ? `${garmentType} outfit` : `traditional Indian designer saree with intricate motifs, woven borders, and tailored matching blouse`);
         const modelDescription = analyzedModelDetails || `${gender === 'Male' ? 'handsome Indian man with groomed hair and warm confident smile' : 'stunning Indian woman, center-parted wavy dark hair, warm radiant smile, wearing traditional kundan jewelry'}`;
         const backgroundDescription = analyzedBgDetails || (background === 'Uploaded Reference' || background.toLowerCase().includes('pool') 
           ? `luxury resort swimming pool with clear turquoise water, stone poolside deck, lush outdoor palm trees in the background, beautiful golden hour sunlight`
@@ -421,14 +456,18 @@ Photography: Shot on Fujifilm XT4, 85mm lens, f/1.8 for shallow depth of field, 
         const lightingNote = lighting ? `Lighting: ${lighting}. ` : "";
 
         finalStudioPrompt = `${subjectPart}${secondaryPart}${bgPart}${categoryNote}${styleNote}${lightingNote}${cleanUserPrompt || 'Create a clean, ultra-photorealistic commercial studio photograph.'}
-Strict quality guidelines: Photorealistic commercial studio photograph, crisp true-to-life textures, natural reflections and contact shadows, sharp focus, authentic lighting, 8k high-definition finish.`;
+Strict quality guidelines: Photorealistic commercial studio photograph, crisp true-to-life textures, natural reflections and shadows, sharp focus, authentic lighting, 8k high-definition finish.`;
       }
 
-      // Candidate Gemini native image models
+      // Candidate Gemini native image models (live developer API + Studio aliases)
       const candidateImageModels = [
-        'gemini-3.1-flash-image',
+        'gemini-2.5-flash-image',
+        'gemini-3.1-flash-image-preview',
         'gemini-3.1-flash-lite-image',
-        'gemini-3-pro-image'
+        'gemini-3.1-flash-image',
+        'gemini-3-pro-image-preview',
+        'gemini-3-pro-image',
+        'gemini-nano-banana-3'
       ];
 
       // Build multimodal parts cleanly using user's actual text instructions + uploaded images
@@ -446,19 +485,29 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
           const imageConfig: Record<string, any> = {
             aspectRatio: supportedRatio
           };
-          if (imgModel !== 'gemini-3.1-flash-lite-image') {
+          if (imgModel !== 'gemini-3.1-flash-lite-image' && imgModel !== 'gemini-2.5-flash-image') {
             imageConfig.imageSize = '1K';
           }
 
-          const imageGenRes = await ai.models.generateContent({
-            model: imgModel,
-            contents: {
-              parts: contentsParts
-            },
-            config: {
-              imageConfig
+          let imageGenRes: any;
+          try {
+            imageGenRes = await ai.models.generateContent({
+              model: imgModel,
+              contents: { parts: contentsParts },
+              config: { imageConfig }
+            });
+          } catch (argErr: any) {
+            const argMsg = argErr?.message || "";
+            if (argMsg.includes("INVALID_ARGUMENT") || argMsg.includes("imageSize")) {
+              imageGenRes = await ai.models.generateContent({
+                model: imgModel,
+                contents: { parts: contentsParts },
+                config: { imageConfig: { aspectRatio: supportedRatio } }
+              });
+            } else {
+              throw argErr;
             }
-          });
+          }
 
           if (imageGenRes && imageGenRes.candidates && imageGenRes.candidates[0]?.content?.parts) {
             for (const part of imageGenRes.candidates[0].content.parts) {
@@ -475,89 +524,79 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
           if (generatedImageBase64) break;
         } catch (genErr: any) {
           geminiLastError = genErr;
-          const isQuota = genErr?.message?.includes("quota") || genErr?.message?.includes("429") || genErr?.message?.includes("RESOURCE_EXHAUSTED") || genErr?.message?.includes("limit: 0");
-          
-          if (isQuota) {
-            console.log(`[Studio Gen] Gemini ${imgModel} free-tier quota reached. Switching seamlessly to Precision Synthesis Engine.`);
-            break;
-          } else {
-            console.log(`[Studio Gen] ${imgModel} note:`, genErr?.message?.slice(0, 100) || "unavailable");
-          }
+          const errText = genErr?.message || "";
+          console.log(`[Studio Gen] ${imgModel} note:`, errText.slice(0, 140) || "unavailable");
 
-          if (genErr?.message?.includes("API_KEY_INVALID") || genErr?.message?.includes("API key not valid")) {
+          if (
+            errText.includes("API_KEY_INVALID") ||
+            errText.includes("API key not valid") ||
+            errText.includes("reported as leaked") ||
+            errText.includes("PERMISSION_DENIED")
+          ) {
             break;
           }
         }
       }
 
-      if (!generatedImageBase64) {
-        console.log(`[Studio Gen] Generating with High-Fidelity Precision Synthesis Engine (${normalizedMode} mode)...`);
-        try {
-          let synthesisPrompt = "";
-          if (normalizedMode === 'fashion') {
-            const cleanGarment = analyzedGarmentDetails 
-              ? analyzedGarmentDetails.replace(/blouse/gi, 'matching blouse')
-              : (prompt ? sanitizePromptForDiffusion(prompt) : 'traditional Indian designer outfit with intricate motifs and fine fabric drape');
-            const cleanModel = analyzedModelDetails || `${gender === 'Male' ? 'handsome Indian male fashion model' : 'gorgeous Indian female fashion model'} with natural warm skin tone`;
-            const cleanBg = analyzedBgDetails || (background && background !== 'Uploaded Reference' ? background : 'luxury fashion studio with natural daylight');
-            synthesisPrompt = `Award-winning RAW photo, ultra-photorealistic DSLR portrait of ${cleanModel}, wearing ${cleanGarment}. Setting: ${cleanBg}. ${prompt ? sanitizePromptForDiffusion(prompt) : ''} 8k resolution, sharp focus, authentic skin pores, crisp fabric texture, no illustration, no 3d render.`.slice(0, 1500);
-          } else {
-            const subjectDesc = analyzedSubjectDetails ? `${analyzedSubjectDetails}. ` : '';
-            const bgDesc = analyzedBgDetails ? `Environment: ${analyzedBgDetails}. ` : '';
-            const cleanDirectives = sanitizePromptForDiffusion(prompt || '');
-            const styleExtras = [productCategory !== 'Auto' ? productCategory : '', shotStyle, lighting].filter(Boolean).join(', ');
-            synthesisPrompt = `Ultra-photorealistic commercial studio photograph, ${styleExtras}. ${subjectDesc}${bgDesc}${cleanDirectives}. Sharp focus, realistic lighting, crisp textures, authentic shadows, 8k DSLR quality.`.slice(0, 1500);
-          }
-
-          const payload: any = {
-            prompt: synthesisPrompt,
-            model: "flux-realism",
-            nologo: true,
-            width: genWidth,
-            height: genHeight,
-            seed: Math.floor(Math.random() * 999999)
-          };
-
-          if (imageParts.length > 0 && imageParts[0].inlineData) {
-            const mime = imageParts[0].inlineData.mimeType || 'image/jpeg';
-            const b64 = imageParts[0].inlineData.data;
-            payload.image = `data:${mime};base64,${b64}`;
-          }
-
-          const fluxRes = await fetch('https://image.pollinations.ai/', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          });
-          
-          if (fluxRes.ok) {
-            const buffer = await fluxRes.arrayBuffer();
-            if (buffer && buffer.byteLength > 5000) {
-              generatedImageBase64 = `data:image/jpeg;base64,${Buffer.from(buffer).toString('base64')}`;
-              engineUsed = "High-Definition Studio AI (FLUX Precision Engine)";
-              console.log(`[Studio Gen] Image generated successfully! (${buffer.byteLength} bytes)`);
+      // If no reference image was uploaded and all generateContent image models were unavailable, try official Imagen API
+      if (!generatedImageBase64 && imageParts.length === 0) {
+        const lastMsg = geminiLastError?.message || "";
+        const isAuthFail =
+          lastMsg.includes("API_KEY_INVALID") ||
+          lastMsg.includes("API key not valid") ||
+          lastMsg.includes("reported as leaked") ||
+          lastMsg.includes("PERMISSION_DENIED");
+        if (!isAuthFail) {
+          for (const imagenModel of ['imagen-4.0-generate-001', 'imagen-3.0-generate-002']) {
+            try {
+              const imgRes: any = await ai.models.generateImages({
+                model: imagenModel,
+                prompt: finalStudioPrompt.slice(0, 1800),
+                config: {
+                  numberOfImages: 1,
+                  outputMimeType: 'image/jpeg',
+                  aspectRatio: supportedRatio,
+                },
+              });
+              const bytes = imgRes?.generatedImages?.[0]?.image?.imageBytes;
+              if (bytes) {
+                generatedImageBase64 = `data:image/jpeg;base64,${bytes}`;
+                engineUsed = `Google Imagen (${imagenModel})`;
+                break;
+              }
+            } catch (imagenErr: any) {
+              geminiLastError = imagenErr;
+              const im = imagenErr?.message || "";
+              if (im.includes("API_KEY_INVALID") || im.includes("reported as leaked") || im.includes("PERMISSION_DENIED")) {
+                break;
+              }
             }
-          } else {
-             console.log(`[Studio Gen] Synthesis fallback failed with status: ${fluxRes.status}`);
           }
-        } catch (fluxErr: any) {
-          console.log(`[Studio Gen] Synthesis fallback note:`, fluxErr?.message || fluxErr);
         }
       }
 
       if (!generatedImageBase64) {
         const rawErrMsg = geminiLastError?.message || "Unknown error";
+        let statusCode = 500;
         let userMessage = "Could not generate image. Please verify your connection or Gemini API key.";
 
-        if (rawErrMsg.includes("quota") || rawErrMsg.includes("429") || rawErrMsg.includes("RESOURCE_EXHAUSTED") || rawErrMsg.includes("limit: 0")) {
-          userMessage = "Google Gemini AI image models require an active Gemini API key with billing enabled (Paid tier). Please connect your billing account in Google AI Studio.";
+        if (rawErrMsg.includes("reported as leaked")) {
+          statusCode = 403;
+          userMessage = "Ye Gemini API key Google ne block kar di hai kyunki ye key leak ho chuki thi. Kripya Google AI Studio se ek bilkul nayi API key banakar API Key Setup me save karein.";
+        } else if (rawErrMsg.includes("quota") || rawErrMsg.includes("429") || rawErrMsg.includes("RESOURCE_EXHAUSTED") || rawErrMsg.includes("limit: 0") || rawErrMsg.includes("BILLING_DISABLED") || rawErrMsg.includes("billed users")) {
+          statusCode = 429;
+          userMessage = "Image generation ke liye aapke Google AI Studio project par Billing (Pay-as-you-go) enable hona zaroori hai. Kripya 'Open My API Key Billing' par click karke billing link karein.";
         } else if (rawErrMsg.includes("API_KEY_INVALID") || rawErrMsg.includes("API key not valid")) {
-          userMessage = "The provided Gemini API key is invalid or expired. Please check your Gemini API key in Settings.";
+          statusCode = 401;
+          userMessage = "Aapki Gemini API key invalid ya expire ho chuki hai. Kripya API Key Setup me sahi key dalein.";
+        } else if (rawErrMsg.includes("PERMISSION_DENIED")) {
+          statusCode = 403;
+          userMessage = "Is Gemini API key par permission denied hai. Kripya API key restrictions check karein ya nayi API key banayein.";
         } else {
           userMessage = `Generation error: ${rawErrMsg}`;
         }
 
-        throw new Error(userMessage);
+        return res.status(statusCode).json({ error: userMessage });
       }
 
       res.json({
@@ -688,6 +727,8 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         return res.status(licenseGuard.statusCode || 403).json({
           error: licenseGuard.error,
           code: "LICENSE_DEVICE_LOCKED",
+          expired: Boolean(licenseGuard.expired),
+          cancelled: Boolean(licenseGuard.cancelled),
         });
       }
       const { prompt } = req.body;
@@ -762,6 +803,8 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         return res.status(licenseGuard.statusCode || 403).json({
           error: licenseGuard.error,
           code: "LICENSE_DEVICE_LOCKED",
+          expired: Boolean(licenseGuard.expired),
+          cancelled: Boolean(licenseGuard.cancelled),
         });
       }
       const { prompt } = req.body;
@@ -996,43 +1039,88 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
   app.post("/api/verify-gemini-key", async (req, res) => {
     try {
       const { apiKey, checkBilling } = req.body;
-      if (!apiKey || typeof apiKey !== 'string' || apiKey.trim().length < 10) {
+      if (!apiKey || typeof apiKey !== 'string' || apiKey.trim().length < 15) {
         return res.status(400).json({ valid: false, error: "Please provide a valid Gemini API key string." });
       }
 
+      const cleanKey = apiKey.trim();
       const ai = new GoogleGenAI({
-        apiKey: apiKey.trim(),
+        apiKey: cleanKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
       });
 
-      // Quick test call to verify permissions using current supported Gemini flash model
-      await ai.models.generateContent({
-        model: 'gemini-3.6-flash',
-        contents: 'Ping',
-        config: { maxOutputTokens: 2 }
-      });
+      const verifyModels = [
+        'gemini-2.5-flash',
+        'gemini-4-hydrogen',
+        'gemini-3.6-flash',
+        'gemini-flash-latest'
+      ];
+
+      let keyVerified = false;
+      let lastKeyErr: any = null;
+
+      for (const vm of verifyModels) {
+        try {
+          await ai.models.generateContent({
+            model: vm,
+            contents: 'Ping',
+            config: { maxOutputTokens: 2 }
+          });
+          keyVerified = true;
+          break;
+        } catch (mErr: any) {
+          lastKeyErr = mErr;
+          const mMsg = mErr?.message || "";
+          if (
+            mMsg.includes("reported as leaked") ||
+            mMsg.includes("API_KEY_INVALID") ||
+            mMsg.includes("not valid") ||
+            mMsg.includes("PERMISSION_DENIED")
+          ) {
+            throw mErr;
+          }
+          // Continue to fallback model if 404/unsupported
+        }
+      }
+
+      if (!keyVerified) {
+        // Direct REST models list check as authoritative key validation fallback
+        const modelsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1`, {
+          headers: { 'x-goog-api-key': cleanKey }
+        });
+        if (!modelsRes.ok) {
+          const errBody = await modelsRes.text().catch(() => "");
+          throw new Error(errBody || lastKeyErr?.message || "Invalid or unauthorized API key");
+        }
+        keyVerified = true;
+      }
 
       let billingActive = false;
       let billingMessage = "";
 
       if (checkBilling) {
-        try {
-          // Attempt lightweight Imagen ping to verify billing tier
-          await ai.models.generateImages({
-            model: 'imagen-3.0-generate-002',
-            prompt: 'dot',
-            config: { numberOfImages: 1, outputMimeType: 'image/jpeg', aspectRatio: '1:1' }
-          });
-          billingActive = true;
-          billingMessage = "Billing is fully active! Imagen 3 image generation is enabled.";
-        } catch (imgErr: any) {
-          const m = imgErr?.message || "";
-          if (m.includes("quota") || m.includes("RESOURCE_EXHAUSTED") || m.includes("billing") || m.includes("BILLING_DISABLED")) {
-            billingActive = false;
-            billingMessage = "Card / Billing not linked yet. Please scan the QR code or click Link Billing.";
-          } else {
-            // Some other condition or rate limit
-            billingActive = false;
+        const billingCheckModels = [
+          'gemini-2.5-flash-image',
+          'gemini-3.1-flash-lite-image',
+          'gemini-3.1-flash-image'
+        ];
+        for (const bm of billingCheckModels) {
+          try {
+            await ai.models.generateContent({
+              model: bm,
+              contents: 'A single white dot on clean background',
+              config: { imageConfig: { aspectRatio: '1:1' } }
+            });
+            billingActive = true;
+            billingMessage = "Billing is fully active! Gemini AI image & video generation is enabled.";
+            break;
+          } catch (imgErr: any) {
+            const m = imgErr?.message || "";
+            if (m.includes("quota") || m.includes("RESOURCE_EXHAUSTED") || m.includes("billing") || m.includes("BILLING_DISABLED") || m.includes("limit: 0") || m.includes("billed users")) {
+              billingActive = false;
+              billingMessage = "Billing abhi link nahi hui hai. 'Open My API Key Billing' link par click karke apni key par billing setup karein.";
+              break;
+            }
             billingMessage = m;
           }
         }
@@ -1045,15 +1133,220 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         billingMessage
       });
     } catch (err: any) {
-      console.warn("[Verify Key Error]:", err?.message || err);
       const errMsg = err?.message || "Invalid or unauthorized API key";
       let friendlyMsg = errMsg;
-      if (errMsg.includes("API_KEY_INVALID") || errMsg.includes("not valid")) {
+      if (errMsg.includes("reported as leaked")) {
+        friendlyMsg = "Ye API key Google ne block kar di hai kyunki ye key online leak ho chuki thi. Kripya Google AI Studio se ek bilkul nayi API key banakar yahan paste karein.";
+      } else if (errMsg.includes("API_KEY_INVALID") || errMsg.includes("not valid")) {
         friendlyMsg = "The API key is invalid or not recognized by Google.";
+      } else if (errMsg.includes("PERMISSION_DENIED")) {
+        friendlyMsg = "Permission denied for this API key. Please create a fresh Gemini API key in Google AI Studio.";
       } else if (errMsg.includes("quota") || errMsg.includes("RESOURCE_EXHAUSTED")) {
         friendlyMsg = "API key is valid, but current quota is exhausted (Billing required for image models).";
       }
       return res.status(400).json({ valid: false, error: friendlyMsg });
+    }
+  });
+
+  // API POST gemini-task: Unified Server-Side Gemini Engine for Prompt Enhance, Fashion Analysis, Video Understanding & Veo Video
+  app.post("/api/gemini-task", async (req, res) => {
+    try {
+      const licenseGuard = verifyGenerationRequestLicense(req);
+      if (!licenseGuard.allowed) {
+        return res.status(licenseGuard.statusCode || 403).json({
+          error: licenseGuard.error,
+          code: "LICENSE_DEVICE_LOCKED",
+          expired: Boolean(licenseGuard.expired),
+          cancelled: Boolean(licenseGuard.cancelled),
+        });
+      }
+
+      const { task, customApiKey } = req.body || {};
+      const serverApiKey =
+        typeof customApiKey === 'string' && customApiKey.trim() !== 'PROXY'
+          ? customApiKey.trim()
+          : '';
+
+      if (!serverApiKey || serverApiKey.length < 15) {
+        return res.status(401).json({
+          error: "Gemini API key required. Please add your Gemini API key first.",
+          code: "API_KEY_REQUIRED"
+        });
+      }
+
+      const ai = new GoogleGenAI({
+        apiKey: serverApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+      });
+
+      const mapGeminiError = (err: any) => {
+        const raw = err?.message || "Gemini AI request failed.";
+        if (raw.includes("reported as leaked")) {
+          return { status: 403, error: "Ye Gemini API key Google ne block kar di hai kyunki ye key leak ho chuki thi. Kripya Google AI Studio se nayi key banakar save karein." };
+        }
+        if (raw.includes("API_KEY_INVALID") || raw.includes("API key not valid")) {
+          return { status: 401, error: "Aapki Gemini API key invalid ya expire ho chuki hai. Kripya sahi Gemini API key save karein." };
+        }
+        if (raw.includes("PERMISSION_DENIED")) {
+          return { status: 403, error: "Is Gemini API key par permission denied hai. Kripya Google AI Studio se nayi key banayein." };
+        }
+        if (raw.includes("quota") || raw.includes("429") || raw.includes("RESOURCE_EXHAUSTED") || raw.includes("billed users")) {
+          return { status: 429, error: "Is AI feature ke liye aapke Google AI Studio project par Billing enable ya active quota hona zaroori hai." };
+        }
+        return { status: 500, error: raw };
+      };
+
+      if (task === 'enhance-prompt') {
+        const promptIdea = String(req.body?.prompt || '').trim();
+        if (!promptIdea) {
+          return res.status(400).json({ error: "Prompt text is required." });
+        }
+        const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-flash-latest'];
+        let lastErr: any = null;
+        for (const m of models) {
+          try {
+            const r = await ai.models.generateContent({
+              model: m,
+              contents: `User idea: ${promptIdea}`,
+              config: {
+                systemInstruction: "You are the AI Fashion Architect for a high-end fashion app. Turn the user idea into a 'Cinematic Masterpiece Prompt' optimized for fashion image generation. Describe lighting, camera angle, fabric texture, and model pose under 100 words. Output only the final refined prompt."
+              }
+            });
+            if (r.text) {
+              return res.json({ text: r.text.trim() });
+            }
+          } catch (e: any) {
+            lastErr = e;
+            const msg = e?.message || "";
+            if (msg.includes("reported as leaked") || msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
+              break;
+            }
+          }
+        }
+        const mapped = mapGeminiError(lastErr);
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      if (task === 'fashion-prompt') {
+        const instructionText = String(req.body?.instructionText || '');
+        const parts = Array.isArray(req.body?.parts) ? req.body.parts : [];
+        if (!instructionText) {
+          return res.status(400).json({ error: "instructionText is required." });
+        }
+        const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
+        let lastErr: any = null;
+        for (const m of models) {
+          try {
+            const r = await ai.models.generateContent({
+              model: m,
+              contents: { parts: [{ text: instructionText }, ...parts] }
+            });
+            if (r.text) {
+              return res.json({ text: r.text.trim(), modelUsed: m });
+            }
+          } catch (e: any) {
+            lastErr = e;
+            const msg = e?.message || "";
+            if (msg.includes("reported as leaked") || msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
+              break;
+            }
+          }
+        }
+        const mapped = mapGeminiError(lastErr);
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      if (task === 'analyze-video') {
+        const videoDataUrl = String(req.body?.videoDataUrl || '');
+        const question = String(req.body?.question || '').trim();
+        const matches = videoDataUrl.match(/^data:([A-Za-z0-9-+\/]+);base64,(.+)$/);
+        if (!matches || !question) {
+          return res.status(400).json({ error: "Valid video file and question are required." });
+        }
+        const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-flash-latest'];
+        let lastErr: any = null;
+        for (const m of models) {
+          try {
+            const r = await ai.models.generateContent({
+              model: m,
+              contents: {
+                parts: [
+                  { inlineData: { mimeType: matches[1], data: matches[2] } },
+                  { text: question }
+                ]
+              }
+            });
+            if (r.text) {
+              return res.json({ text: r.text.trim() });
+            }
+          } catch (e: any) {
+            lastErr = e;
+            const msg = e?.message || "";
+            if (msg.includes("reported as leaked") || msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
+              break;
+            }
+          }
+        }
+        const mapped = mapGeminiError(lastErr);
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      if (task === 'generate-video') {
+        const prompt = String(req.body?.prompt || '').trim();
+        const image = req.body?.image;
+        const videoModels = ['veo-3.1-lite-generate-preview', 'veo-3.1-generate-preview', 'veo-2.0-generate-001'];
+        let lastErr: any = null;
+        for (const vm of videoModels) {
+          try {
+            const op = await ai.models.generateVideos({
+              model: vm,
+              prompt,
+              image: image?.data ? { imageBytes: image.data, mimeType: image.mimeType || 'image/jpeg' } : undefined,
+              config: { numberOfVideos: 1, resolution: '720p', aspectRatio: '9:16' }
+            });
+            return res.json({ operation: op, modelUsed: vm });
+          } catch (e: any) {
+            lastErr = e;
+            const msg = e?.message || "";
+            if (msg.includes("reported as leaked") || msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
+              break;
+            }
+          }
+        }
+        const mapped = mapGeminiError(lastErr);
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      if (task === 'poll-video') {
+        const operation = req.body?.operation;
+        if (!operation) {
+          return res.status(400).json({ error: "Video operation is required." });
+        }
+        const updatedOp = await ai.operations.getVideosOperation({ operation });
+        if (!updatedOp.done) {
+          return res.json({ done: false, operation: updatedOp });
+        }
+        const downloadLink = updatedOp.response?.generatedVideos?.[0]?.video?.uri;
+        if (!downloadLink) {
+          return res.status(500).json({ error: "Video generation completed but no video file URL was returned." });
+        }
+        const vidRes = await fetch(downloadLink, {
+          headers: { 'x-goog-api-key': serverApiKey }
+        });
+        if (!vidRes.ok) {
+          return res.status(vidRes.status).json({ error: `Failed to download generated video (HTTP ${vidRes.status}).` });
+        }
+        const buf = Buffer.from(await vidRes.arrayBuffer());
+        const mime = vidRes.headers.get('content-type') || 'video/mp4';
+        return res.json({
+          done: true,
+          videoDataUrl: `data:${mime};base64,${buf.toString('base64')}`
+        });
+      }
+
+      return res.status(400).json({ error: "Unknown gemini-task action." });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to execute Gemini AI task." });
     }
   });
 

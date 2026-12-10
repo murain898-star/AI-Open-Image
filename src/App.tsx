@@ -25,12 +25,16 @@ import {
   validateLicenseKey,
   LicenseInfo,
   verifyLicenseSessionOnServer,
+  isLicenseExpired,
+  hasUsedFreeTrialLocally,
+  markFreeTrialUsedLocally,
+  cancelLicenseOnServer,
 } from './lib/licenseUtils';
 import type { PrintOrder } from './types/printOrders';
 import { Wand2, Loader2 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, db, isFirebaseServiceError } from './lib/firebase';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -84,11 +88,21 @@ export default function App() {
 
   const activeUser = localUser || user;
 
+  useEffect(() => {
+    try {
+      if (activeUser?.email) {
+        localStorage.setItem('fashion_ai_active_email', activeUser.email);
+      } else {
+        localStorage.removeItem('fashion_ai_active_email');
+      }
+    } catch {}
+  }, [activeUser?.email]);
+
   const [authReady, setAuthReady] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>('system');
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(() => {
     try {
-      return localStorage.getItem('fashion_ai_gemini_key');
+      return localStorage.getItem('fashion_ai_gemini_key') || localStorage.getItem('USER_GEMINI_API_KEY');
     } catch (e) {
       return null;
     }
@@ -112,21 +126,112 @@ export default function App() {
     return () => clearTimeout(t);
   }, [autoPurgeNotice]);
 
+  const [initialExpiryNotice] = useState<string | null>(() => {
+    try {
+      const stored = localStorage.getItem('fashion_ai_license');
+      if (stored) {
+        const parsed = JSON.parse(stored) as LicenseInfo;
+        if (isLicenseExpired(parsed)) {
+          localStorage.removeItem('fashion_ai_license');
+          return parsed.type === 'trial'
+            ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye license plan kharidein.'
+            : 'Aapka license expire ho chuka hai aur app lock ho gaya hai. Continue karne ke liye plan renew karein.';
+        }
+      }
+    } catch {}
+    return null;
+  });
+
   const [license, setLicense] = useState<LicenseInfo | null>(() => {
     try {
       const stored = localStorage.getItem('fashion_ai_license');
-      if (stored) return JSON.parse(stored);
-      // Automatically provide default master lifetime access to admin email mura.in898@gmail.com
+      if (stored) {
+        const parsed = JSON.parse(stored) as LicenseInfo;
+        if (isLicenseExpired(parsed)) {
+          localStorage.removeItem('fashion_ai_license');
+          return null;
+        }
+        return parsed;
+      }
       return null;
     } catch (e) {
       return null;
     }
   });
 
+  const [trialUsed, setTrialUsed] = useState<boolean>(() => hasUsedFreeTrialLocally());
   const [isLicenseFetched, setIsLicenseFetched] = useState(false);
-  const [licenseLockError, setLicenseLockError] = useState<string | null>(null);
+  const [licenseLockError, setLicenseLockError] = useState<string | null>(initialExpiryNotice);
 
-  const isLicensed = Boolean(license);
+  const isLicensed = Boolean(license) && !isLicenseExpired(license);
+
+  useEffect(() => {
+    if (license?.type === 'trial') {
+      markFreeTrialUsedLocally();
+      setTrialUsed(true);
+    }
+  }, [license?.type]);
+
+  // Automatic Lock Timer when Free Trial (5 Days) or Time-Limited License Expires
+  useEffect(() => {
+    if (!license || !license.expiresAt || license.expiresAt === 'never') return;
+
+    const handleExpiredAutoLock = async () => {
+      const expiredMsg =
+        license.type === 'trial'
+          ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye license plan kharidein.'
+          : 'Aapka subscription/license period khatam ho gaya hai aur app automatically lock ho gaya hai.';
+
+      if (license.type === 'trial') {
+        markFreeTrialUsedLocally();
+        setTrialUsed(true);
+      }
+      setLicense(null);
+      setLicenseLockError(expiredMsg);
+      try {
+        localStorage.removeItem('fashion_ai_license');
+      } catch {}
+
+      if (user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
+        try {
+          await setDoc(
+            doc(db, 'users', user.uid),
+            {
+              uid: user.uid,
+              email: user.email || '',
+              licenseStatus: 'expired',
+            },
+            { merge: true }
+          );
+        } catch {}
+      }
+    };
+
+    const checkAndLock = () => {
+      if (isLicenseExpired(license)) {
+        void handleExpiredAutoLock();
+        return true;
+      }
+      return false;
+    };
+
+    if (checkAndLock()) return;
+
+    const expMs = Date.parse(license.expiresAt);
+    const msRemaining = Math.max(0, expMs - Date.now());
+    const clampedDelay = Math.min(msRemaining + 500, 2_000_000_000);
+    const timeoutId = window.setTimeout(() => {
+      checkAndLock();
+    }, clampedDelay);
+    const intervalId = window.setInterval(() => {
+      checkAndLock();
+    }, 30_000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+    };
+  }, [license, user, localUser]);
 
   // Load user license and profile from Firestore upon login
   useEffect(() => {
@@ -135,12 +240,21 @@ export default function App() {
       return;
     }
 
-    // Auto-apply admin license on first login only if not already locked to another computer
+    const adminCancelled = (() => {
+      try {
+        return sessionStorage.getItem('fashion_ai_admin_cancelled') === '1';
+      } catch {
+        return false;
+      }
+    })();
+
+    // Auto-apply admin license on first login only if not cancelled or locked
     if (
       activeUser.email &&
       activeUser.email.toLowerCase() === 'mura.in898@gmail.com' &&
       !license &&
-      !licenseLockError
+      !licenseLockError &&
+      !adminCancelled
     ) {
       const adminLic = {
         key: 'OPENIMAGE-VIP-MURA-2026',
@@ -168,9 +282,39 @@ export default function App() {
           const userData = userSnap.data();
           if (userData.customGeminiApiKey && !geminiApiKey) {
             setGeminiApiKey(userData.customGeminiApiKey);
-            try { localStorage.setItem('fashion_ai_gemini_key', userData.customGeminiApiKey); } catch (e) {}
+            try {
+              localStorage.setItem('fashion_ai_gemini_key', userData.customGeminiApiKey);
+              localStorage.setItem('USER_GEMINI_API_KEY', userData.customGeminiApiKey);
+            } catch (e) {}
           }
-          if (userData.licenseKey && isMounted) {
+          const usedTrialInCloud =
+            userData.licenseType === 'trial' ||
+            String(userData.licenseKey || '').toUpperCase().includes('TRIAL');
+          if (usedTrialInCloud) {
+            markFreeTrialUsedLocally();
+            if (isMounted) setTrialUsed(true);
+          }
+
+          const cloudExpired =
+            userData.licenseStatus === 'expired' ||
+            (Boolean(userData.licenseExpiresAt) &&
+              userData.licenseExpiresAt !== 'never' &&
+              isLicenseExpired({ expiresAt: userData.licenseExpiresAt }));
+
+          if (cloudExpired && userData.licenseStatus !== 'inactive' && isMounted) {
+            setLicense(null);
+            setLicenseLockError(
+              usedTrialInCloud
+                ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai.'
+                : 'Aapka license expire ho chuka hai aur app lock ho gaya hai.'
+            );
+            try { localStorage.removeItem('fashion_ai_license'); } catch (e) {}
+          } else if (
+            userData.licenseKey &&
+            userData.licenseStatus === 'active' &&
+            !adminCancelled &&
+            isMounted
+          ) {
             const val = validateLicenseKey(userData.licenseKey);
             if (val.valid && val.info) {
               const sessionCheck = await verifyLicenseSessionOnServer({
@@ -179,14 +323,14 @@ export default function App() {
                 userId: activeUser.uid || '',
               });
               if (isMounted) {
-                if (sessionCheck.valid && sessionCheck.info) {
+                if (sessionCheck.valid && sessionCheck.info && !isLicenseExpired(sessionCheck.info)) {
                   setLicense(sessionCheck.info);
                   setLicenseLockError(null);
                   try { localStorage.setItem('fashion_ai_license', JSON.stringify(sessionCheck.info)); } catch (e) {}
                 } else {
                   setLicense(null);
                   setLicenseLockError(
-                    sessionCheck.error || 'Ye license kisi aur computer par active hai.'
+                    sessionCheck.error || 'Ye license expire, cancel, ya kisi aur computer par locked hai.'
                   );
                   try { localStorage.removeItem('fashion_ai_license'); } catch (e) {}
                 }
@@ -237,6 +381,10 @@ export default function App() {
     }).then((res) => {
       if (cancelled) return;
       if (!res.valid) {
+        if (res.expired && license.type === 'trial') {
+          markFreeTrialUsedLocally();
+          setTrialUsed(true);
+        }
         setLicense(null);
         setLicenseLockError(
           res.error ||
@@ -245,7 +393,10 @@ export default function App() {
         try {
           localStorage.removeItem('fashion_ai_license');
         } catch {}
-      } else if (res.info && !license.boundIpMasked && res.info.boundIpMasked) {
+      } else if (
+        res.info &&
+        (res.info.expiresAt !== license.expiresAt || (!license.boundIpMasked && res.info.boundIpMasked))
+      ) {
         setLicense(res.info);
         setLicenseLockError(null);
         try {
@@ -260,6 +411,13 @@ export default function App() {
   }, [license?.key, activeUser?.email, activeUser?.uid]);
 
   const handleLicenseActivated = async (info: LicenseInfo) => {
+    try {
+      sessionStorage.removeItem('fashion_ai_admin_cancelled');
+    } catch {}
+    if (info.type === 'trial') {
+      markFreeTrialUsedLocally();
+      setTrialUsed(true);
+    }
     setLicense(info);
     setLicenseLockError(null);
     try {
@@ -269,20 +427,49 @@ export default function App() {
     if (user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
       try {
         const userDocRef = doc(db, 'users', user.uid);
-        await updateDoc(userDocRef, {
+        await setDoc(userDocRef, {
+          uid: user.uid,
+          email: user.email || '',
           licenseKey: info.key,
           licenseStatus: 'active',
           licenseType: info.type,
           licenseExpiresAt: info.expiresAt
-        });
+        }, { merge: true });
       } catch (e) {
         console.warn("Firestore license sync skipped:", e);
       }
     }
   };
 
-  const handleRevokeLicense = async () => {
+  const handleCancelSubscription = async (): Promise<{ cancelled: boolean; error?: string }> => {
+    const activeKey = license?.key;
+    if (activeKey) {
+      const serverRes = await cancelLicenseOnServer({
+        licenseKey: activeKey,
+        userEmail: activeUser?.email || '',
+        userId: activeUser?.uid || '',
+      });
+      if (!serverRes.cancelled) {
+        return {
+          cancelled: false,
+          error: serverRes.error || 'Subscription cancel nahi ho paya. Kripya dobara try karein.',
+        };
+      }
+    }
+
+    try {
+      sessionStorage.setItem('fashion_ai_admin_cancelled', '1');
+    } catch {}
+
+    if (license?.type === 'trial') {
+      markFreeTrialUsedLocally();
+      setTrialUsed(true);
+    }
+
     setLicense(null);
+    setLicenseLockError(
+      'Aapka subscription cancel kar diya gaya hai aur app lock ho gaya hai. Dubara use karne ke liye naya license activate karein.'
+    );
     try {
       localStorage.removeItem('fashion_ai_license');
     } catch (e) {}
@@ -290,11 +477,17 @@ export default function App() {
     if (user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
       try {
         const userDocRef = doc(db, 'users', user.uid);
-        await updateDoc(userDocRef, {
-          licenseStatus: 'inactive'
-        });
+        await setDoc(userDocRef, {
+          uid: user.uid,
+          email: user.email || '',
+          licenseKey: '',
+          licenseStatus: 'inactive',
+          licenseExpiresAt: new Date().toISOString(),
+        }, { merge: true });
       } catch (e) {}
     }
+
+    return { cancelled: true };
   };
   const [upscaleTargetUrl, setUpscaleTargetUrl] = useState<string | null>(null);
   const [printModalImage, setPrintModalImage] = useState<string | null>(null);
@@ -554,9 +747,16 @@ export default function App() {
       }
       
       const errorStr = errorMessage.toUpperCase();
-      // If permission denied or entity not found, the API key might be invalid or from a free project
-      if (errorStr.includes('403') || errorStr.includes('PERMISSION_DENIED') || errorStr.includes('REQUESTED ENTITY WAS NOT FOUND')) {
-        errorMessage = "Permission Denied: Please select a valid API key from a paid Google Cloud project.";
+      const alreadyDescriptive =
+        errorStr.includes('LEAKED') ||
+        errorStr.includes('LICENSE') ||
+        errorStr.includes('COMPUTER') ||
+        errorStr.includes('IP ADDRESS') ||
+        errorStr.includes('BILLING') ||
+        errorStr.includes('QUOTA') ||
+        errorStr.includes('API KEY');
+      if (!alreadyDescriptive && (errorStr.includes('403') || errorStr.includes('PERMISSION_DENIED') || errorStr.includes('REQUESTED ENTITY WAS NOT FOUND'))) {
+        errorMessage = "API Key Permission Denied: Kripya apni Google Gemini API key aur billing verify karein.";
       }
       
       setError(errorMessage);
@@ -655,8 +855,10 @@ export default function App() {
             setGeminiApiKey(k);
             if (k) {
               localStorage.setItem('fashion_ai_gemini_key', k);
+              localStorage.setItem('USER_GEMINI_API_KEY', k);
             } else {
               localStorage.removeItem('fashion_ai_gemini_key');
+              localStorage.removeItem('USER_GEMINI_API_KEY');
             }
           }}
         />
@@ -669,6 +871,7 @@ export default function App() {
           activeUser={activeUser} 
           license={license}
           onNavigateToLicense={() => setCurrentView('license')}
+          onCancelSubscription={handleCancelSubscription}
         />
       )}
 
@@ -676,7 +879,8 @@ export default function App() {
         <LicenseView 
           currentLicense={license}
           onLicenseActivated={handleLicenseActivated}
-          onRevokeLicense={handleRevokeLicense}
+          onCancelSubscription={handleCancelSubscription}
+          hasUsedTrial={trialUsed}
           userEmail={activeUser?.email || ''}
           userName={activeUser?.displayName || ''}
           userId={activeUser?.uid || ''}
@@ -686,6 +890,8 @@ export default function App() {
 
       {currentView === 'video' && (
         <VideoUnderstandingView
+          isLicensed={isLicensed}
+          onNavigateToLicense={() => setCurrentView('license')}
           geminiApiKey={geminiApiKey}
           onOpenKeyModal={() => setShowKeyModal(true)}
         />
@@ -796,14 +1002,14 @@ export default function App() {
                           <span className="font-semibold text-indigo-600 dark:text-indigo-400">Update Billing:</span>{' '}
                           Visit{' '}
                           <a 
-                            href="https://ai.studio/projects" 
+                            href="https://aistudio.google.com/apikey" 
                             target="_blank" 
                             rel="noopener noreferrer" 
                             className="underline hover:text-indigo-700 dark:hover:text-indigo-300 font-medium text-indigo-600 dark:text-indigo-400"
                           >
-                            ai.studio/projects
+                            aistudio.google.com/apikey
                           </a>{' '}
-                          to verify payment method or add prepaid credit.
+                          to verify your project billing or add prepaid credit.
                         </li>
                         <li>
                           <span className="font-semibold text-indigo-600 dark:text-indigo-400">Switch API Key:</span>{' '}
@@ -834,22 +1040,48 @@ export default function App() {
                       </button>
                     )}
                     <a
-                      href="https://ai.studio/projects"
+                      href="https://aistudio.google.com/apikey"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-900 dark:text-white font-bold py-3 px-4 rounded-xl text-sm transition-colors text-center shadow-sm"
                     >
-                      Google Billing &rarr;
+                      Open My API Key Billing &rarr;
                     </a>
                   </div>
                 </div>
               </div>
             ) : error ? (
-              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 px-4 py-3 rounded-xl shadow-lg border border-red-100 dark:border-red-800/50 flex items-center gap-2 transition-colors">
-                <span className="font-medium text-sm">{error}</span>
-                <button onClick={() => setError(null)} className="p-1 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-full transition-colors">
-                  &times;
-                </button>
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 max-w-xl w-[calc(100%-2rem)] bg-red-50 dark:bg-red-900/90 text-red-700 dark:text-red-200 px-4 py-3 rounded-xl shadow-lg border border-red-200 dark:border-red-800/70 flex flex-wrap items-center justify-between gap-2 transition-colors">
+                <span className="font-medium text-xs sm:text-sm flex-1 min-w-[200px]">{error}</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {/api key|leaked|billing|quota|permission|401|403|429/i.test(error) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setShowKeyModal(true);
+                      }}
+                      className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      API Key Setup
+                    </button>
+                  )}
+                  {/license|computer|ip/i.test(error) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setCurrentView('license');
+                      }}
+                      className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      Open License
+                    </button>
+                  )}
+                  <button onClick={() => setError(null)} className="p-1 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-full transition-colors cursor-pointer">
+                    &times;
+                  </button>
+                </div>
               </div>
             ) : null}
             {autoPurgeNotice && (
@@ -904,8 +1136,10 @@ export default function App() {
               setGeminiApiKey(key);
               if (key) {
                 localStorage.setItem('fashion_ai_gemini_key', key);
+                localStorage.setItem('USER_GEMINI_API_KEY', key);
               } else {
                 localStorage.removeItem('fashion_ai_gemini_key');
+                localStorage.removeItem('USER_GEMINI_API_KEY');
               }
             }}
             isModal={true}
@@ -919,13 +1153,16 @@ export default function App() {
         <AccessGateModal
           isLicensed={isLicensed}
           hasApiKey={hasValidGeminiKey}
+          hasUsedTrial={trialUsed}
           onLicenseActivated={handleLicenseActivated}
           onKeyUpdated={(k) => {
             setGeminiApiKey(k);
             if (k) {
               localStorage.setItem('fashion_ai_gemini_key', k);
+              localStorage.setItem('USER_GEMINI_API_KEY', k);
             } else {
               localStorage.removeItem('fashion_ai_gemini_key');
+              localStorage.removeItem('USER_GEMINI_API_KEY');
             }
           }}
           onNavigateToLicenseView={() => setCurrentView('license')}

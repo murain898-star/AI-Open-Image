@@ -45,18 +45,10 @@ async function resizeImageBase64(base64Str: string, maxWidth = 768, maxHeight = 
   });
 }
 
-async function ensureApiKey(model: string): Promise<void> {
-  const requiresPaidKey = model.startsWith('gemini-3') || model.startsWith('veo');
-  if (requiresPaidKey && window.aistudio && window.aistudio.hasSelectedApiKey) {
-    const hasKey = await window.aistudio.hasSelectedApiKey();
-    if (!hasKey) {
-      await window.aistudio.openSelectKey();
-    }
+function getApiKey(_model: string, overrideKey?: string | null): string {
+  if (overrideKey && overrideKey.trim().length >= 15 && overrideKey.trim() !== 'PROXY') {
+    return overrideKey.trim();
   }
-}
-
-function getApiKey(_model: string): string {
-  // Strictly require user-configured Gemini API Key (no env/server fallback)
   try {
     const userSavedKey = localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY");
     if (userSavedKey && userSavedKey.trim().length >= 15 && userSavedKey.trim() !== 'PROXY') {
@@ -170,14 +162,12 @@ export async function generateFashionMedia(state: AppState, onProgress?: (msg: s
   let modelName: string = state.imageModel;
   
   if (provider === 'google') {
-    // Map to valid Gemini 3.1 image and video models
-    // Automatically select high-quality model if user requests 4K, Gigapixel (8K), or Print
-    const isHighQuality = state.quality === '4K' || state.quality === 'Gigapixel' || state.quality === 'Print (5792x8688)' || state.imageModel === 'gemini-hq' || (state.customWidth === 6 && state.customHeight === 9 && state.customUnit === 'inches');
-    modelName = isHighQuality 
-      ? 'gemini-3.1-flash-image' 
-      : state.imageModel === 'veo-fast' 
-        ? 'veo-3.1-lite-generate-preview' 
-        : 'gemini-3.1-flash-lite-image'; // Fallback to fast image model
+    if (state.outputFormat === 'video' || state.imageModel === 'veo-fast') {
+      modelName = 'veo-3.1-lite-generate-preview';
+    } else {
+      const isHighQuality = state.quality === '4K' || state.quality === 'Gigapixel' || state.quality === 'Print (5792x8688)' || state.imageModel === 'gemini-hq' || (state.customWidth === 6 && state.customHeight === 9 && state.customUnit === 'inches');
+      modelName = isHighQuality ? 'gemini-3.1-flash-image' : 'gemini-2.5-flash-image';
+    }
   }
   
   const apiKey = getApiKey(modelName);
@@ -187,18 +177,19 @@ export async function generateFashionMedia(state: AppState, onProgress?: (msg: s
 
   const parts: any[] = [];
   let baseImageForVideo: { mimeType: string, data: string } | null = null;
-  let baseImageUrl: string | null = null;
   const baseImageForVideoRef = { current: baseImageForVideo };
 
-  const maxDim = state.quality === 'Low Res (Free)' ? 512 : 
-                 (state.quality === '4K' || state.quality === 'Gigapixel' || state.quality === 'Print (5792x8688)') ? 2048 : 1024;
+  const isMultiModelBatch =
+    state.creationType === 'Catalogue' ||
+    (state.creationType === 'Poster' && state.posterPages === 2) ||
+    state.modelCount > 2;
+  const maxDim = state.quality === 'Low Res (Free)' ? 512 : isMultiModelBatch ? 512 : 960;
   if (state.animateReferenceImage) {
     const resized = await resizeImageBase64(state.animateReferenceImage, maxDim, maxDim);
     const { mimeType, data } = extractBase64Data(resized);
     parts.push({ inlineData: { mimeType, data } });
     parts.push({ text: "Reference Image: Starting frame for animation." });
     baseImageForVideoRef.current = { mimeType, data };
-    baseImageUrl = resized;
   } else {
     if (state.background === 'Uploaded' && state.backgroundImage) {
       try {
@@ -400,26 +391,54 @@ Background environment: ${getBackgroundDescription(state)}`;
     { text: endInstructionText }
   ];
 
-  const { GoogleGenAI } = await import("@google/genai");
-  const ai = new GoogleGenAI({ apiKey });
-
   if (state.outputFormat === 'video') {
-    if (onProgress) onProgress("Starting video generation...");
-    let operation = await ai.models.generateVideos({
-      model: modelName,
-      prompt: finalPrompt,
-      image: baseImageForVideo ? { imageBytes: baseImageForVideo.data, mimeType: baseImageForVideo.mimeType } : undefined,
-      config: { numberOfVideos: 1, resolution: '720p', aspectRatio: '9:16' }
+    if (onProgress) onProgress("Starting Google Veo video generation...");
+    const startRes = await fetch("/api/gemini-task", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getDeviceAuthHeaders(),
+      },
+      body: JSON.stringify({
+        task: "generate-video",
+        prompt: finalPrompt,
+        image: baseImageForVideo || undefined,
+        customApiKey: apiKey,
+      }),
     });
-    while (!operation.done) {
-      await new Promise(resolve => setTimeout(resolve, 10000));
-      operation = await ai.operations.getVideosOperation({operation});
+    const startData = await startRes.json().catch(() => ({}));
+    if (!startRes.ok || !startData?.operation) {
+      throw new Error(startData?.error || "Failed to start video generation.");
     }
-    const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-    if (!downloadLink) throw new Error("No video returned.");
-    const response = await fetch(downloadLink);
-    const blob = await response.blob();
-    return { url: URL.createObjectURL(blob), type: 'video' };
+
+    let operation = startData.operation;
+    for (let pollAttempt = 0; pollAttempt < 36; pollAttempt++) {
+      if (onProgress) onProgress(`Rendering fashion video with Google Veo (${(pollAttempt + 1) * 5}s)...`);
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      const pollRes = await fetch("/api/gemini-task", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...getDeviceAuthHeaders(),
+        },
+        body: JSON.stringify({
+          task: "poll-video",
+          operation,
+          customApiKey: apiKey,
+        }),
+      });
+      const pollData = await pollRes.json().catch(() => ({}));
+      if (!pollRes.ok) {
+        throw new Error(pollData?.error || "Failed while polling video status.");
+      }
+      if (pollData.done && pollData.videoDataUrl) {
+        return { url: pollData.videoDataUrl, type: 'video' };
+      }
+      if (pollData.operation) {
+        operation = pollData.operation;
+      }
+    }
+    throw new Error("Video generation timed out. Please try again.");
   } else {
     try {
       let promptText = finalPrompt;
@@ -548,84 +567,71 @@ Background environment: ${getBackgroundDescription(state)}`;
         return cleaned;
       };
 
-      // STEP 0: Multimodal Fashion Prompt Generation via Gemini to describe garments and compose scene
-      let canUseGeminiPrompt = !!apiKey;
+      // STEP 0: Multimodal Fashion Prompt Generation via server /api/gemini-task
       if (onProgress) {
         onProgress(`STEP 0: Analyzing ${state.garmentType || 'garment'} reference and building realistic fashion model composition...`);
       }
       try {
-        if (!canUseGeminiPrompt) {
-          throw new Error("No Gemini API key available for prompt analysis. Using programmatic prompt directly.");
-        }
-        const modelsToTry = ['gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
         const promptInstructionText = `You are an elite haute couture fashion catalog designer and prompt writer. 
 Analyze the uploaded garment reference images in microscopic, high-fidelity detail. 
-Your goal is to describe the uploaded garments so incredibly precisely that a text-to-image generator will recreate the EXACT same print design, motifs, color tones, fabric texture, embroidery, and borders.
+Your goal is to describe the uploaded garments so incredibly precisely that an image generator will recreate the EXACT same print design, motifs, color tones, fabric texture, embroidery, and borders.
 
 CRITICAL ASSIGNMENT FOR IDENTICAL PATTERN & TEXTURE TRANSFER:
 1. Observe the EXACT base color shade (e.g. magenta pink, crimson red, mint green, mustard) and the colors of the print elements (e.g. metallic gold zari, matte white, copper).
-2. Detail the EXACT shape, scale, density, and style of the print or motifs (e.g. "repeating patterns of delicate, small golden leaf bootas and slender leafy stems", "intricate geometric blocks", "paisley and vine borders", "checkered gold zari patterns"). Do not be generic; name the exact visual design elements.
-3. Describe the fabric's precise texture, weave, and sheen (e.g. "luxurious raw silk weave with a delicate natural sheen", "soft flowy georgette fabric", "crisp cotton-linen texture").
-4. Describe the borders of the garment in precise detail (e.g. "a thin matching solid satin pink piping border", "a wide golden zari brocade border on the pallu and hemline with matching floral embroidery").
-5. Compose a single, unified, beautiful, highly detailed, and photorealistic fashion catalog description (around 100-150 words) describing the model wearing these exact garments in the specified pose and background environment.
-6. Make it read completely naturally. Describe the model's facial features (friendly expression, warm Indian skin tone), hair style, the elegant pose, footwear, kundan jewelry, and the ambient environment.
-7. ABSOLUTE RULES:
-   - Do NOT use terms like "reference image", "input image", "provided photo", "this image", or "garments from the photo". Write as if the garments exist naturally on the model.
-   - Do NOT include any tech jargon, camera details, brackets, or uppercase prompt mandates.
-   - Output ONLY the clean prompt paragraph. No conversational intro/outro, no markdown blocks.
+2. Detail the EXACT shape, scale, density, and style of the print or motifs.
+3. Describe the fabric's precise texture, weave, and sheen.
+4. Describe the borders of the garment in precise detail.
+5. Compose a single, unified, highly detailed, photorealistic fashion catalog description (around 100-150 words) describing the model wearing these exact garments in the specified pose and background environment.
+6. ABSOLUTE RULES:
+   - Do NOT use terms like "reference image", "input image", "provided photo", "this image", or "garments from the photo".
+   - Output ONLY the clean prompt paragraph.
 
 Catalog Instructions:
 ${finalPrompt}
 ${endInstructionText}`;
 
-        let generatedText = "";
-        let lastError = null;
+        const promptRes = await fetch("/api/gemini-task", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...getDeviceAuthHeaders(),
+          },
+          body: JSON.stringify({
+            task: "fashion-prompt",
+            instructionText: promptInstructionText,
+            parts,
+            customApiKey: apiKey,
+          }),
+        });
 
-        for (const model of modelsToTry) {
-          for (let attempt = 1; attempt <= 3; attempt++) {
-            try {
-              console.log(`Attempting Gemini prompt generation with ${model} (attempt ${attempt}/3)...`);
-              const geminiRes = await ai.models.generateContent({
-                model: model,
-                contents: {
-                  parts: [
-                    { text: promptInstructionText },
-                    ...parts
-                  ]
-                }
-              });
-              if (geminiRes && geminiRes.text) {
-                generatedText = geminiRes.text.trim();
-                break; // Break the attempt loop
-              }
-            } catch (err: any) {
-              lastError = err;
-              console.warn(`Gemini attempt ${attempt} with ${model} failed:`, err);
-              if (attempt < 3) {
-                // Exponential backoff wait (e.g. 500ms, 1000ms) before retrying
-                await new Promise(resolve => setTimeout(resolve, attempt * 500));
-              }
-            }
+        const promptData = await promptRes.json().catch(() => ({}));
+        if (!promptRes.ok) {
+          // Immediately surface critical auth, leaked key, billing, or license lock errors
+          if (promptRes.status === 401 || promptRes.status === 403 || promptRes.status === 429) {
+            throw new Error(promptData?.error || "Gemini API authorization failed.");
           }
-          if (generatedText) {
-            break; // Break the model loop if we got a response
-          }
-        }
-
-        if (generatedText) {
-          const cleaned = cleanPromptForFlux(generatedText);
-          if (cleaned) {
-            promptText = cleaned;
-            console.log("Gemini prompt cleaned and used successfully:", promptText);
-          } else {
-            console.warn("Gemini prompt was invalid or refusal-based. Using high-quality programmatic prompt.");
-            promptText = programmaticFallbackPrompt;
-          }
+          promptText = programmaticFallbackPrompt;
+        } else if (promptData?.text) {
+          const cleaned = cleanPromptForFlux(promptData.text);
+          promptText = cleaned || programmaticFallbackPrompt;
         } else {
-          throw lastError || new Error("All Gemini models and retry attempts failed.");
+          promptText = programmaticFallbackPrompt;
         }
-      } catch (geminiErr) {
-        console.error("Gemini prompt generation failed entirely, using stunning programmatic fallback:", geminiErr);
+      } catch (geminiErr: any) {
+        const msg = geminiErr?.message || "";
+        if (
+          msg.includes("leaked") ||
+          msg.includes("invalid") ||
+          msg.includes("Permission denied") ||
+          msg.includes("permission denied") ||
+          msg.includes("license") ||
+          msg.includes("computer") ||
+          msg.includes("Billing") ||
+          msg.includes("billing")
+        ) {
+          throw geminiErr;
+        }
+        console.warn("Gemini prompt analysis fallback:", geminiErr);
         promptText = programmaticFallbackPrompt;
       }
 
@@ -710,28 +716,34 @@ ${endInstructionText}`;
 
       return { url: finalImageUrl, type: 'image' };
     } catch (error: any) {
-      throw new Error(`Generation error: ${error.message || error}`);
+      throw new Error(error?.message || String(error));
     }
   }
 }
 
-export async function analyzeVideo(videoBase64: string, question: string): Promise<string> {
-  const apiKey = getApiKey('gemini-3.1-pro-preview');
+export async function analyzeVideo(videoBase64: string, question: string, overrideKey?: string | null): Promise<string> {
+  const apiKey = getApiKey('gemini-2.5-flash', overrideKey);
   if (!apiKey || apiKey.length < 15) {
     throw new Error("Gemini API Key required. Please add your Gemini API key first.");
   }
-  const { GoogleGenAI } = await import("@google/genai");
-  const ai = new GoogleGenAI({ apiKey });
-  const { mimeType, data } = extractBase64Data(videoBase64);
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.1-pro-preview',
-    contents: {
-      parts: [
-        { inlineData: { mimeType, data } },
-        { text: question }
-      ]
-    }
+  const res = await fetch("/api/gemini-task", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getDeviceAuthHeaders(),
+    },
+    body: JSON.stringify({
+      task: "analyze-video",
+      videoDataUrl: videoBase64,
+      question,
+      customApiKey: apiKey,
+    }),
   });
-  return response.text || "No analysis returned.";
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.text) {
+    throw new Error(data?.error || "Failed to analyze video.");
+  }
+  return data.text;
 }

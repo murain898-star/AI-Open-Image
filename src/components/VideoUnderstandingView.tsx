@@ -3,11 +3,18 @@ import { Video, Send, Loader2, FileVideo, MessageSquare } from 'lucide-react';
 import { analyzeVideo } from '../services/aiService';
 
 interface VideoUnderstandingViewProps {
+  isLicensed?: boolean;
+  onNavigateToLicense?: () => void;
   geminiApiKey?: string | null;
   onOpenKeyModal?: () => void;
 }
 
-export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUnderstandingViewProps) {
+export function VideoUnderstandingView({
+  isLicensed = false,
+  onNavigateToLicense,
+  geminiApiKey,
+  onOpenKeyModal,
+}: VideoUnderstandingViewProps) {
   const [video, setVideo] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
   const [analysis, setAnalysis] = useState<string | null>(null);
@@ -17,6 +24,11 @@ export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUn
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if (file.size > 15 * 1024 * 1024) {
+        setError('Video file bahut badi hai (15MB se kam clip upload karein).');
+        return;
+      }
+      setError(null);
       const reader = new FileReader();
       reader.onload = (event) => {
         setVideo(event.target?.result as string);
@@ -27,20 +39,30 @@ export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUn
 
   const handleAnalyze = async () => {
     if (!video || !question.trim()) return;
-    const savedKey = geminiApiKey || localStorage.getItem('fashion_ai_gemini_key') || localStorage.getItem('USER_GEMINI_API_KEY') || '';
-    if (!savedKey.trim() || savedKey.trim().length < 15 || savedKey.trim() === 'PROXY') {
-      setError("Video analyze karne ke liye pehle apni Google Gemini API key add karein.");
+    if (!isLicensed) {
+      setError('License Required: Video analyze karne ke liye pehle apna software license activate karein.');
+      if (onNavigateToLicense) onNavigateToLicense();
+      return;
+    }
+    const savedKey = (
+      geminiApiKey ||
+      localStorage.getItem('fashion_ai_gemini_key') ||
+      localStorage.getItem('USER_GEMINI_API_KEY') ||
+      ''
+    ).trim();
+    if (!savedKey || savedKey.length < 15 || savedKey === 'PROXY') {
+      setError('Video analyze karne ke liye pehle apni Google Gemini API key add karein.');
       if (onOpenKeyModal) onOpenKeyModal();
       return;
     }
     setIsAnalyzing(true);
     setError(null);
     try {
-      const result = await analyzeVideo(video, question);
+      const result = await analyzeVideo(video, question, savedKey);
       setAnalysis(result);
     } catch (err: any) {
       console.error(err);
-      setError(err.message || "Failed to analyze video.");
+      setError(err.message || 'Failed to analyze video.');
     } finally {
       setIsAnalyzing(false);
     }
@@ -55,7 +77,7 @@ export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUn
           </div>
           <div>
             <h2 className="text-3xl font-bold text-gray-900 dark:text-white tracking-tight">Video Understanding</h2>
-            <p className="text-gray-500 dark:text-gray-400">Analyze videos for key information using Gemini Pro</p>
+            <p className="text-gray-500 dark:text-gray-400">Analyze videos for key information using Gemini</p>
           </div>
         </div>
 
@@ -97,7 +119,7 @@ export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUn
                 <button
                   onClick={handleAnalyze}
                   disabled={isAnalyzing || !video || !question.trim()}
-                  className="absolute bottom-4 right-4 p-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white rounded-xl shadow-lg transition-all"
+                  className="absolute bottom-4 right-4 p-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white rounded-xl shadow-lg transition-all cursor-pointer"
                 >
                   {isAnalyzing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
                 </button>
@@ -123,8 +145,28 @@ export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUn
                     <p className="text-gray-700 dark:text-gray-300 leading-relaxed whitespace-pre-wrap">{analysis}</p>
                   </div>
                 ) : error ? (
-                  <div className="bg-red-50 dark:bg-red-900/20 p-4 rounded-xl border border-red-100 dark:border-red-800/50 text-red-600 dark:text-red-400 text-sm">
-                    {error}
+                  <div className="bg-red-50 dark:bg-red-900/20 p-4 rounded-xl border border-red-100 dark:border-red-800/50 text-red-600 dark:text-red-400 text-sm space-y-3">
+                    <p>{error}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {onOpenKeyModal && /api key|leaked|billing|quota|permission|401|403|429/i.test(error) && (
+                        <button
+                          type="button"
+                          onClick={onOpenKeyModal}
+                          className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          API Key & Billing Setup
+                        </button>
+                      )}
+                      {onNavigateToLicense && /license|computer|ip/i.test(error) && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToLicense}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Open License
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center h-full gap-4 text-gray-400">
