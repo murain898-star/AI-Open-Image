@@ -93,18 +93,20 @@ export interface LicensePaymentStatus {
   apiReachable: boolean;
   missingKeys: string[];
   environment?: string;
+  httpStatus?: number;
   reason?: 'missing_env_keys' | 'api_route_unavailable';
 }
 
 export async function fetchLicensePaymentStatus(): Promise<LicensePaymentStatus> {
   try {
-    const res = await fetch('/api/license/plans');
+    const res = await fetch('/api/license?action=plans');
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.ok || !contentType.includes('application/json')) {
       return {
         razorpayConfigured: false,
         apiReachable: false,
         missingKeys: [],
+        httpStatus: res.status,
         reason: 'api_route_unavailable',
       };
     }
@@ -115,6 +117,7 @@ export async function fetchLicensePaymentStatus(): Promise<LicensePaymentStatus>
       apiReachable: true,
       missingKeys: Array.isArray(data?.missingKeys) ? data.missingKeys : [],
       environment: typeof data?.environment === 'string' ? data.environment : undefined,
+      httpStatus: res.status,
       reason: configured ? undefined : 'missing_env_keys',
     };
   } catch {
@@ -137,7 +140,7 @@ export async function initiateLicenseRazorpayPayment(params: {
   const { planId, userEmail = '', userName = '', userId = 'guest', onStatusChange } = params;
 
   onStatusChange?.('Creating secure Razorpay order...');
-  const orderRes = await fetch('/api/license/create-order', {
+  const orderRes = await fetch('/api/license?action=create-order', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -151,7 +154,7 @@ export async function initiateLicenseRazorpayPayment(params: {
   const contentType = (orderRes.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
     throw new RazorpayCheckoutError(
-      'Payment API route (/api/license/create-order) is not responding with JSON. Please redeploy the latest build so serverless API routes are active.'
+      `Payment API route (/api/license?action=create-order) returned HTTP ${orderRes.status} (${contentType || 'non-JSON'}). Please check Vercel deployment logs or redeploy.`
     );
   }
 
@@ -207,7 +210,7 @@ export async function initiateLicenseRazorpayPayment(params: {
       }) => {
         try {
           onStatusChange?.('Verifying Razorpay signature & locking license to this computer...');
-          const verifyRes = await fetch('/api/license/verify-payment', {
+          const verifyRes = await fetch('/api/license?action=verify-payment', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

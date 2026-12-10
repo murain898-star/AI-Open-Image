@@ -9,7 +9,7 @@
       "destination": "/api/license?action=$1"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

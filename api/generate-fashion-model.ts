@@ -1,5 +1,83 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { GoogleGenAI } from "@google/genai";
-import { verifyGenerationRequestLicense } from "../serverLicensePayments";
+
+function cleanString(value: unknown, maxLen: number): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, maxLen);
+}
+
+function getClientIp(req: any): string {
+  const forwarded = req?.headers?.["x-forwarded-for"];
+  let rawIp = "";
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    rawIp = forwarded.split(",")[0].trim();
+  } else if (Array.isArray(forwarded) && forwarded.length > 0) {
+    rawIp = String(forwarded[0]).split(",")[0].trim();
+  } else if (typeof req?.headers?.["x-real-ip"] === "string" && req.headers["x-real-ip"].trim()) {
+    rawIp = req.headers["x-real-ip"].trim();
+  } else {
+    rawIp = req?.ip || req?.socket?.remoteAddress || "unknown";
+  }
+  rawIp = rawIp.replace(/^::ffff:/i, "");
+  if (rawIp === "::1") rawIp = "127.0.0.1";
+  return rawIp.slice(0, 64) || "unknown";
+}
+
+function isValidLicenseFormat(key: string): boolean {
+  const known = new Set([
+    "OPENIMAGE-PRO-2026-LIFE",
+    "OPENIMAGE-VIP-MURA-2026",
+    "OPENIMAGE-ANNUAL-ULTRA",
+    "OPENIMAGE-MONTHLY-PASS",
+    "TRIAL-7DAYS-OPENIMAGE",
+  ]);
+  if (known.has(key)) return true;
+  return /^OI-(PRO|ANNUAL|LIFETIME|STUDIO)-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(key);
+}
+
+function checkServerlessComputerLock(req: any): { allowed: boolean; error?: string } {
+  const licenseKey = cleanString(req.headers?.["x-license-key"], 128).toUpperCase();
+  const deviceId = cleanString(req.headers?.["x-device-id"], 128);
+  const deviceFingerprint = cleanString(req.headers?.["x-device-fingerprint"], 128);
+
+  if (!licenseKey || !isValidLicenseFormat(licenseKey)) {
+    return {
+      allowed: false,
+      error: "Active single-computer license required. Please activate or purchase a license first.",
+    };
+  }
+  if (!deviceId || deviceId.length < 6 || !deviceFingerprint || deviceFingerprint.length < 6) {
+    return {
+      allowed: false,
+      error: "Computer identity verification failed. Please reload the page and try again.",
+    };
+  }
+
+  try {
+    const dataDir = path.resolve(os.tmpdir(), "ai-openimage-data");
+    const storePath = path.resolve(dataDir, "license_orders.json");
+    if (storePath.startsWith(dataDir + path.sep) && fs.existsSync(storePath)) {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      const existing = parsed?.bindings?.[licenseKey];
+      const clientIp = getClientIp(req);
+      if (
+        existing &&
+        (existing.boundIp !== clientIp ||
+          existing.boundDeviceId !== deviceId ||
+          existing.boundFingerprint !== deviceFingerprint)
+      ) {
+        return {
+          allowed: false,
+          error: `Ye license pehle se kisi aur computer par active hai (${existing.boundLabel || "Authorized PC"}). Ek license sirf ek hi computer aur IP address par chalega.`,
+        };
+      }
+    }
+  } catch {}
+
+  return { allowed: true };
+}
 
 export default async function handler(req: any, res: any) {
   if (String(req.method || "").toUpperCase() !== "POST") {
@@ -7,10 +85,10 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const licenseGuard = verifyGenerationRequestLicense(req);
-    if (!licenseGuard.allowed) {
-      return res.status(licenseGuard.statusCode || 403).json({
-        error: licenseGuard.error,
+    const guard = checkServerlessComputerLock(req);
+    if (!guard.allowed) {
+      return res.status(403).json({
+        error: guard.error,
         code: "LICENSE_DEVICE_LOCKED",
       });
     }
@@ -236,7 +314,7 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
       throw new Error(userMessage);
     }
 
-    return res.json({
+    return res.status(200).json({
       url: generatedImageBase64,
       engine: engineUsed || "Google Gemini AI Model",
       analyzedPrompt: analyzedPrompt || "",

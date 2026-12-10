@@ -172,7 +172,7 @@ export async function activateLicenseOnServer(params: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/license/activate', {
+    const res = await fetch('/api/license?action=activate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -212,7 +212,7 @@ export async function verifyLicenseSessionOnServer(params: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/license/verify-session', {
+    const res = await fetch('/api/license?action=verify-session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -244,7 +244,7 @@ export async function fetchClientDeviceIpInfo(): Promise<{
   deviceLabel: string;
 } | null> {
   try {
-    const res = await fetch('/api/license/device-info');
+    const res = await fetch('/api/license?action=device-info');
     if (!res.ok) return null;
     const data = await res.json();
     return {

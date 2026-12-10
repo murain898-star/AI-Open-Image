@@ -335,9 +335,10 @@ export function LicenseView({
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               {paymentStatus.reason === 'api_route_unavailable' ? (
                 <div>
-                  <span className="font-bold">Payment API Route Unavailable:</span> Deployed server par{' '}
-                  <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">/api/license/plans</code>{' '}
-                  respond nahi kar raha. Latest code ko redeploy karein (Vercel / Server par).
+                  <span className="font-bold">Payment API Route Unavailable{paymentStatus.httpStatus ? ` (HTTP ${paymentStatus.httpStatus})` : ''}:</span>{' '}
+                  Deployed server par{' '}
+                  <code className="font-mono bg-amber-100 dark:bg-amber-900/50 px-1 py-0.5 rounded">/api/license?action=plans</code>{' '}
+                  JSON return nahi kar raha. Agar aap Vercel par deploy kar rahe hain to ensure karein ki <code className="font-mono">api/</code> folder push hua hai aur latest build redeploy karein.
                 </div>
               ) : (
                 <div>

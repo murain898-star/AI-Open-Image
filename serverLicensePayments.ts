@@ -942,6 +942,18 @@ export async function handleVerifyLicensePayment(req: ServerRequestLike, res: Se
 }
 
 export function registerLicensePaymentRoutes(app: Express): void {
+  app.all("/api/license", (req: Request, res: Response) => {
+    const action = cleanString(req.query?.action, 48).toLowerCase();
+    const method = String(req.method || "GET").toUpperCase();
+    if (action === "device-info" && method === "GET") return handleGetDeviceInfo(req, res);
+    if (action === "plans" && method === "GET") return handleGetLicensePlans(req, res);
+    if (action === "activate" && method === "POST") return handleActivateLicense(req, res);
+    if (action === "verify-session" && method === "POST") return handleVerifyLicenseSession(req, res);
+    if (action === "create-order" && method === "POST") return handleCreateLicenseOrder(req, res);
+    if (action === "verify-payment" && method === "POST") return handleVerifyLicensePayment(req, res);
+    return res.status(404).json({ error: "License endpoint not found." });
+  });
+
   app.get("/api/license/device-info", (req: Request, res: Response) => handleGetDeviceInfo(req, res));
   app.get("/api/license/plans", (req: Request, res: Response) => handleGetLicensePlans(req, res));
   app.post("/api/license/activate", (req: Request, res: Response) => handleActivateLicense(req, res));
