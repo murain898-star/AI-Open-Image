@@ -2,7 +2,12 @@ import React, { useState } from 'react';
 import { Video, Send, Loader2, FileVideo, MessageSquare } from 'lucide-react';
 import { analyzeVideo } from '../services/aiService';
 
-export function VideoUnderstandingView() {
+interface VideoUnderstandingViewProps {
+  geminiApiKey?: string | null;
+  onOpenKeyModal?: () => void;
+}
+
+export function VideoUnderstandingView({ geminiApiKey, onOpenKeyModal }: VideoUnderstandingViewProps) {
   const [video, setVideo] = useState<string | null>(null);
   const [question, setQuestion] = useState('');
   const [analysis, setAnalysis] = useState<string | null>(null);
@@ -22,6 +27,12 @@ export function VideoUnderstandingView() {
 
   const handleAnalyze = async () => {
     if (!video || !question.trim()) return;
+    const savedKey = geminiApiKey || localStorage.getItem('fashion_ai_gemini_key') || localStorage.getItem('USER_GEMINI_API_KEY') || '';
+    if (!savedKey.trim() || savedKey.trim().length < 15 || savedKey.trim() === 'PROXY') {
+      setError("Video analyze karne ke liye pehle apni Google Gemini API key add karein.");
+      if (onOpenKeyModal) onOpenKeyModal();
+      return;
+    }
     setIsAnalyzing(true);
     setError(null);
     try {
@@ -79,7 +90,7 @@ export function VideoUnderstandingView() {
                 <textarea
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
-                  placeholder="What is happening in this video? Describe the fashion style..."
+                  placeholder="What is happening in this video? Describe the style..."
                   className="w-full p-4 pr-12 rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none resize-none transition-colors"
                   rows={4}
                 />

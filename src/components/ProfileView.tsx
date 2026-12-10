@@ -1,16 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { User, Mail, Clock, Edit2, Check, X, LogOut, Loader2, Image as ImageIcon, Sparkles } from 'lucide-react';
+import { User, Mail, Clock, Edit2, Check, X, LogOut, Loader2, Image as ImageIcon, Sparkles, KeyRound, ShieldCheck, Lock } from 'lucide-react';
 import { AppState } from '../types';
 import { auth } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
+import { LicenseInfo } from '../lib/licenseUtils';
 
 interface ProfileViewProps {
   state: AppState;
   setState: React.Dispatch<React.SetStateAction<AppState>>;
   activeUser?: { email: string | null; displayName?: string | null; photoURL?: string | null } | null;
+  license?: LicenseInfo | null;
+  onNavigateToLicense?: () => void;
 }
 
-export function ProfileView({ state, setState, activeUser }: ProfileViewProps) {
+export function ProfileView({ state, setState, activeUser, license, onNavigateToLicense }: ProfileViewProps) {
   const currentUser = activeUser || auth?.currentUser;
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(currentUser?.displayName || 'Fashion Creator');
@@ -30,7 +33,7 @@ export function ProfileView({ state, setState, activeUser }: ProfileViewProps) {
 
   const handleSave = async () => {
     setLoading(true);
-    if (auth.currentUser) {
+    if (auth?.currentUser) {
       try {
         const { updateProfile } = await import('firebase/auth');
         await updateProfile(auth.currentUser, { displayName: name });
@@ -115,10 +118,44 @@ export function ProfileView({ state, setState, activeUser }: ProfileViewProps) {
               </div>
             </div>
             
-            <div className="mt-8">
-              <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700 flex items-center gap-2 text-gray-500 dark:text-gray-400 w-fit transition-colors">
+            <div className="mt-8 flex flex-wrap items-center gap-4">
+              <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700 flex items-center gap-2 text-gray-500 dark:text-gray-400 transition-colors">
                 <Clock className="w-4 h-4" />
                 <span className="text-sm font-medium">Member Since: {createdAt || 'Loading...'}</span>
+              </div>
+
+              {/* License Status Badge */}
+              <div className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700 flex items-center gap-3 transition-colors">
+                {license || (currentUser?.email && currentUser.email.toLowerCase() === 'mura.in898@gmail.com') ? (
+                  <>
+                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></div>
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                        {license?.title || 'Master Lifetime License'}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-2.5 h-2.5 rounded-full bg-amber-500"></div>
+                    <div className="flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                        No License Active
+                      </span>
+                    </div>
+                  </>
+                )}
+                {onNavigateToLicense && (
+                  <button 
+                    onClick={onNavigateToLicense}
+                    className="ml-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {license ? 'Manage' : 'Activate'}
+                  </button>
+                )}
               </div>
             </div>
           </div>

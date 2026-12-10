@@ -9,7 +9,7 @@ export type VideoResolution = '720p' | '1080p' | '4K Ultra Master';
 export type AspectRatio = '1:1' | '9:16' | '16:9' | '3:4' | '4:3' | 'Custom';
 export type OutputFormat = 'image' | 'video';
 export type VideoDuration = number;
-export type ApiProvider = 'google';
+export type ApiProvider = 'google' | 'local';
 export type ImageModel = 'gemini-fast' | 'gemini-hq' | 'veo-fast';
 export type GarmentType = 'Auto' | 'Saree' | 'Kurti' | 'Dress' | 'Top' | 'Pants' | 'Suit' | 'Gown' | 'Lehenga' | 'Shirt' | 'T-shirt' | 'Jacket' | 'Skirt' | 'T-Shirt' | 'Sweater' | 'Activewear' | 'Swimwear' | 'Lingerie' | "Man's Kurta" | "Men's Dress" | "Women's Dress" | 'Stole' | "Men's Innerwear" | "Women's Innerwear" | "Men's Bottomwear" | "Women's Bottomwear" | 'Jewelry';
 export type CreationType = 'Photo' | 'Poster' | 'Catalogue';
@@ -119,34 +119,4 @@ export interface Preset {
   id: string;
   name: string;
   state: PresetState;
-}
-
-export function getGenerationCost(state: AppState): number {
-  if (state.outputFormat === 'video') {
-    const videoMultiplier = state.videoDuration || 1;
-    return 2 * videoMultiplier;
-  }
-
-  if (state.quality === 'Low Res (Free)') {
-    return 0;
-  }
-
-  if (state.creationType === 'Poster') {
-    return 13;
-  }
-
-  if (state.creationType === 'Catalogue') {
-    return 2 * (state.cataloguePages || 12);
-  }
-
-  // Default Image Generation cost based on quality selection:
-  let baseCost = 1;
-  if (state.quality === '4K' || state.quality === 'Ultra') {
-    baseCost = 2;
-  } else if (state.quality === 'Gigapixel' || state.quality === 'Print (5792x8688)') {
-    baseCost = 3;
-  }
-
-  const modelCost = state.modelCount || 1;
-  return baseCost * modelCost;
 }

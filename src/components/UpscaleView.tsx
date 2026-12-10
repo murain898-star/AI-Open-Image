@@ -12,23 +12,35 @@ import {
   HelpCircle,
   Sliders,
   Image as ImageIcon,
-  ChevronRight
+  ChevronRight,
+  ShieldCheck,
+  Lock,
+  KeyRound,
+  Printer,
+  SlidersHorizontal
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { ColorStudioModal } from './ColorStudioModal';
 
 interface UpscaleViewProps {
   initialImage?: string | null;
-  userCredits: number;
-  setUserCredits: React.Dispatch<React.SetStateAction<number>>;
-  onRedirectToPricing: () => void;
+  isLicensed?: boolean;
+  geminiApiKey?: string | null;
+  onOpenKeyModal?: () => void;
+  onPurged?: () => void;
+  onOrderPrint?: (imageUrl: string) => void;
+  onRedirectToLicense: () => void;
   onBackToCreate?: () => void;
 }
 
 export function UpscaleView({ 
   initialImage, 
-  userCredits, 
-  setUserCredits, 
-  onRedirectToPricing,
+  isLicensed = false,
+  geminiApiKey,
+  onOpenKeyModal,
+  onPurged,
+  onOrderPrint,
+  onRedirectToLicense,
   onBackToCreate
 }: UpscaleViewProps) {
   const [originalImage, setOriginalImage] = useState<string | null>(initialImage || null);
@@ -37,6 +49,14 @@ export function UpscaleView({
   const [progressStep, setProgressStep] = useState(0);
   const [progressMsg, setProgressMsg] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [autoPurgedNotice, setAutoPurgedNotice] = useState<string | null>(null);
+  const [showColorStudio, setShowColorStudio] = useState(false);
+
+  useEffect(() => {
+    if (!autoPurgedNotice) return;
+    const t = setTimeout(() => setAutoPurgedNotice(null), 7000);
+    return () => clearTimeout(t);
+  }, [autoPurgedNotice]);
 
   // Upscale Config
   const [scale, setScale] = useState<2 | 4 | 8>(4); // 2x, 4x, 8x
@@ -55,7 +75,15 @@ export function UpscaleView({
     8: 4  // 8x = 4 Credits (₹40) -> Standard API value ₹20 (50% Margin)
   };
 
-  const cost = costMap[scale];
+  const isStandaloneMode = (() => {
+    try {
+      return !!localStorage.getItem("USER_GEMINI_API_KEY");
+    } catch (e) {
+      return false;
+    }
+  })();
+
+  const cost = isStandaloneMode ? 0 : costMap[scale];
 
   // Canvas refs
   const originalCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -126,11 +154,19 @@ export function UpscaleView({
   // True High-Fidelity Pixel Sharpening and Super-Resolution Upscaling Algorithm
   const runUpscale = async () => {
     if (!originalImage) return;
-    if (userCredits < cost) {
-      setError("Insufficient credits to run Super-Resolution. Please top up!");
+    if (!isLicensed) {
+      setError("An active app license is required for Ultra-HD upscaling. Please activate your license key.");
       return;
     }
 
+    const savedKey = geminiApiKey || localStorage.getItem('fashion_ai_gemini_key') || localStorage.getItem('USER_GEMINI_API_KEY') || '';
+    if (!savedKey.trim() || savedKey.trim().length < 15 || savedKey.trim() === 'PROXY') {
+      setError("Gemini API Key Required: Upscale karne se pehle apni Google Gemini API key add karein.");
+      if (onOpenKeyModal) onOpenKeyModal();
+      return;
+    }
+
+    setAutoPurgedNotice(null);
     setIsProcessing(true);
     setProgressStep(1);
     setProgressMsg("Scanning image channels & high-frequency noise...");
@@ -280,7 +316,6 @@ export function UpscaleView({
       // Save generated image
       const finalDataUrl = canvas.toDataURL(format === 'png' ? 'image/png' : 'image/jpeg', 0.98);
       setUpscaledImage(finalDataUrl);
-      setUserCredits(prev => Math.max(0, prev - cost));
 
       setProgressStep(8);
       setProgressMsg("Super-Resolution complete! Image ready.");
@@ -302,6 +337,13 @@ export function UpscaleView({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+
+    setTimeout(() => {
+      setUpscaledImage(null);
+      setOriginalImage(null);
+      if (onPurged) onPurged();
+      setAutoPurgedNotice('Downloaded & Auto-Deleted: Upscaled image save ho gayi hai aur app memory se automatically delete kar di gayi hai.');
+    }, 300);
   };
 
   // Compare split slider events
@@ -346,15 +388,34 @@ export function UpscaleView({
               Return to Catalog
             </button>
           )}
-          <button 
-            onClick={onRedirectToPricing}
-            className="bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 border border-indigo-200 dark:border-indigo-900/50 rounded-xl px-4 py-2 transition-all flex items-center gap-2 text-indigo-700 dark:text-indigo-300 font-semibold text-sm"
-          >
-            <Zap className="w-4 h-4 text-amber-500 fill-amber-500 animate-pulse" />
-            Buy Credits ({userCredits} Left)
-          </button>
+          {isLicensed ? (
+            <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-4 py-2 flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold text-sm">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              License Active (Unlimited HD)
+            </div>
+          ) : (
+            <button 
+              onClick={onRedirectToLicense}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 transition-all flex items-center gap-2 font-semibold text-sm cursor-pointer shadow-md shadow-indigo-600/20"
+            >
+              <KeyRound className="w-4 h-4" />
+              Activate License
+            </button>
+          )}
         </div>
       </div>
+
+      {autoPurgedNotice && (
+        <div className="mt-4 p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 rounded-2xl text-xs sm:text-sm flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="font-medium">{autoPurgedNotice}</span>
+          </div>
+          <button onClick={() => setAutoPurgedNotice(null)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer font-bold">
+            &times;
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8 flex-1">
         {/* Input/Design Panel */}
@@ -388,8 +449,10 @@ export function UpscaleView({
             </div>
             
             <div className="bg-indigo-50/40 dark:bg-indigo-950/10 p-3 rounded-xl border border-indigo-100/40 dark:border-indigo-950/30 flex items-center justify-between text-xs font-semibold">
-              <span className="text-gray-500 dark:text-gray-400">Processing Cost:</span>
-              <span className="text-indigo-600 dark:text-indigo-400 font-extrabold">{cost} Credits</span>
+              <span className="text-gray-500 dark:text-gray-400">License Status:</span>
+              <span className="text-emerald-600 dark:text-emerald-400 font-extrabold flex items-center gap-1">
+                {isLicensed ? 'Fully Unlocked (Unlimited)' : 'License Required'}
+              </span>
             </div>
           </div>
 
@@ -576,13 +639,31 @@ export function UpscaleView({
                     </p>
                   </div>
                   
-                  <button
-                    onClick={handleDownload}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm py-2.5 px-5 rounded-2xl shadow-lg shadow-indigo-100 dark:shadow-none flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-105"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download Lossless {format.toUpperCase()}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => setShowColorStudio(true)}
+                      className="bg-gray-900 dark:bg-gray-100 hover:opacity-90 text-white dark:text-gray-900 font-bold text-sm py-2.5 px-4 rounded-2xl shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <SlidersHorizontal className="w-4 h-4" />
+                      Color & Camera Raw
+                    </button>
+                    {onOrderPrint && (
+                      <button
+                        onClick={() => onOrderPrint(upscaledImage)}
+                        className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm py-2.5 px-4 rounded-2xl shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
+                      >
+                        <Printer className="w-4 h-4" />
+                        Order Print
+                      </button>
+                    )}
+                    <button
+                      onClick={handleDownload}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm py-2.5 px-5 rounded-2xl shadow-lg shadow-indigo-100 dark:shadow-none flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-105"
+                    >
+                      <Download className="w-4 h-4" />
+                      Download Lossless {format.toUpperCase()}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Slider stage */}
@@ -695,6 +776,17 @@ export function UpscaleView({
           </AnimatePresence>
         </div>
       </div>
+      {showColorStudio && upscaledImage && (
+        <ColorStudioModal
+          imageUrl={upscaledImage}
+          referenceImageUrl={originalImage}
+          onClose={() => setShowColorStudio(false)}
+          onApplyImage={(updatedUrl) => {
+            setUpscaledImage(updatedUrl);
+            setShowColorStudio(false);
+          }}
+        />
+      )}
     </div>
   );
 }

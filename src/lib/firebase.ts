@@ -6,7 +6,7 @@ import aiStudioConfig from '../../firebase-applet-config.json';
 // Use environment variables if available (for Vercel), otherwise fallback to AI Studio config
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || aiStudioConfig.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || aiStudioConfig.authDomain,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'auth.ai-openimage.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || aiStudioConfig.projectId,
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || aiStudioConfig.storageBucket,
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || aiStudioConfig.messagingSenderId,
@@ -80,18 +80,27 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isFirebaseServiceError(error: any): boolean {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '').toLowerCase();
+  return (
+    msg.includes('suspended') ||
+    code.includes('suspended') ||
+    msg.includes('permission denied on the service') ||
+    code.includes('permission-denied-on-the-service') ||
+    msg.includes('api key not valid') ||
+    code.includes('api-key-not-valid') ||
+    code.includes('api-key-expired')
+  );
+}
+
 // Connection test
 async function testConnection() {
   if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error: any) {
-    const msg = String(error?.message || '').toLowerCase();
-    const code = String(error?.code || '').toLowerCase();
-    if (
-      msg.includes('suspended') || 
-      code.includes('suspended')
-    ) {
+    if (isFirebaseServiceError(error)) {
       try {
         (window as any).__firebase_suspended = true;
       } catch (e) {}

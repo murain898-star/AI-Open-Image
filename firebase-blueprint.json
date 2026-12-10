@@ -10,6 +10,11 @@
         "displayName": { "type": "string", "description": "User's display name" },
         "photoURL": { "type": "string", "description": "URL to user's profile photo" },
         "customGeminiApiKey": { "type": "string", "description": "User provided Gemini API key" },
+        "licenseKey": { "type": "string", "description": "Activated license key for using the application" },
+        "licenseStatus": { "type": "string", "enum": ["active", "expired", "inactive"], "description": "Current status of the user license" },
+        "licenseExpiresAt": { "type": "string", "format": "date-time", "description": "Expiration date-time of the license" },
+        "licenseType": { "type": "string", "description": "Type of license (e.g. lifetime, annual, monthly, dev)" },
+        "credits": { "type": "integer", "description": "Number of credits remaining for image generation" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Timestamp when the user was created" }
       },
       "required": ["uid", "email"]

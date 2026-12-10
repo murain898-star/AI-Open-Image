@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
-import { FileText, Shield, HelpCircle, Palette, Monitor, Moon, Sun } from 'lucide-react';
+import { FileText, Shield, HelpCircle, Palette, Monitor, Moon, Sun, Key } from 'lucide-react';
 import { ThemeMode } from '../App';
+import { GeminiKeyManager } from './GeminiKeyManager';
 
 interface SettingsViewProps {
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => void;
+  apiKey?: string | null;
+  onKeyUpdated?: (key: string | null) => void;
 }
 
-export function SettingsView({ theme, setTheme }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState('appearance');
+export function SettingsView({ theme, setTheme, apiKey, onKeyUpdated }: SettingsViewProps) {
+  const [activeTab, setActiveTab] = useState('gemini-key');
 
   return (
     <div className="flex-1 bg-gray-50 dark:bg-gray-900 overflow-y-auto p-8 transition-colors">
@@ -18,6 +21,12 @@ export function SettingsView({ theme, setTheme }: SettingsViewProps) {
         <div className="flex flex-col md:flex-row gap-8">
           <div className="w-full md:w-64 shrink-0">
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-colors">
+              <button
+                onClick={() => setActiveTab('gemini-key')}
+                className={`w-full flex items-center gap-3 px-4 py-4 text-left text-sm font-medium transition-colors ${activeTab === 'gemini-key' ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-l-4 border-indigo-600' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 border-l-4 border-transparent'}`}
+              >
+                <Key className="w-5 h-5 text-indigo-600 dark:text-indigo-400" /> Gemini API Key
+              </button>
               <button
                 onClick={() => setActiveTab('appearance')}
                 className={`w-full flex items-center gap-3 px-4 py-4 text-left text-sm font-medium transition-colors ${activeTab === 'appearance' ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-l-4 border-indigo-600' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 border-l-4 border-transparent'}`}
@@ -46,6 +55,15 @@ export function SettingsView({ theme, setTheme }: SettingsViewProps) {
           </div>
           
           <div className="flex-1 bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-8 transition-colors">
+            {activeTab === 'gemini-key' && (
+              <div>
+                <GeminiKeyManager 
+                  currentKey={apiKey} 
+                  onKeyUpdated={onKeyUpdated || (() => {})} 
+                />
+              </div>
+            )}
+
             {activeTab === 'appearance' && (
               <div>
                 <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">Appearance</h2>

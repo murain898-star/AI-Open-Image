@@ -21,7 +21,13 @@ export default function handler(req, res) {
     .update(`${razorpay_order_id}|${razorpay_payment_id}`)
     .digest("hex");
 
-  if (generated_signature === razorpay_signature) {
+  const sigStr = typeof razorpay_signature === "string" ? razorpay_signature.trim().toLowerCase() : "";
+  const isValidHex = /^[0-9a-f]{64}$/.test(sigStr);
+  const isMatch =
+    isValidHex &&
+    crypto.timingSafeEqual(Buffer.from(generated_signature, "hex"), Buffer.from(sigStr, "hex"));
+
+  if (isMatch) {
     // Payment is successful and signature is valid
     res.json({ status: "success", message: "Payment verified successfully" });
   } else {

@@ -4,10 +4,12 @@ import {
   signInWithRedirect, 
   getRedirectResult,
   createUserWithEmailAndPassword,
-  signInWithEmailAndPassword
+  signInWithEmailAndPassword,
+  GoogleAuthProvider
 } from 'firebase/auth';
-import { auth, googleProvider } from '../lib/firebase';
-import { LogIn, Sparkles, AlertCircle, Mail, Lock } from 'lucide-react';
+import { auth, googleProvider, db, isFirebaseServiceError } from '../lib/firebase';
+import { doc, updateDoc } from 'firebase/firestore';
+import { LogIn, Sparkles, AlertCircle, Mail, Lock, Key, Loader2 } from 'lucide-react';
 
 interface LoginViewProps {
   onLocalLogin?: (email: string) => void;
@@ -72,11 +74,11 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
   }, []);
 
   const handleAuthError = (err: any) => {
-    const msg = String(err?.message || '').toLowerCase();
-    const code = String(err?.code || '').toLowerCase();
-    
-    if (msg.includes('suspended') || code.includes('suspended')) {
-      setError("Firebase Project API key is suspended or disabled. Please check your configuration in Google Cloud Platform / Firebase Console.");
+    if (isFirebaseServiceError(err)) {
+      try {
+        (window as any).__firebase_suspended = true;
+      } catch (_e) {}
+      setError("Firebase Authentication service is currently unavailable for this project. You can continue using Local Sandbox Mode below.");
       setShowSandboxFallback(true);
       return;
     }
@@ -84,7 +86,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     if (err.code === 'auth/unauthorized-domain') {
       setError(`Domain (${window.location.hostname}) is not authorized. Add it in Firebase Console > Authentication > Settings > Authorized domains.`);
     } else if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
-      // Isnore this error gracefully
+      // Ignore this error gracefully
       setError(null);
     } else if (err.code === 'auth/popup-blocked') {
       setError("Sign-in popup was blocked by your browser. Please allow popups or use the redirect option.");
@@ -97,7 +99,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     } else if (err.code === 'auth/user-not-found') {
       setError("No account found with this email. Please sign up.");
     } else if (err.code === 'auth/operation-not-allowed') {
-      setError("Email/Password login is not enabled. Please enable it in Firebase Console > Authentication > Sign-in method.");
+      setError("Email/Password login is not enabled. Please use Google Sign-In or Local Sandbox Mode.");
     } else {
       setError(`Error (${err.code || 'Unknown'}): ${err.message || "An error occurred during sign in."}`);
     }
@@ -113,7 +115,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     setError(null);
     setIsSubmitting(true);
 
-    if (!auth) {
+    if (!auth || (window as any).__firebase_suspended) {
       if (onLocalLogin) {
         onLocalLogin(email);
       } else {
@@ -130,15 +132,12 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
         await signInWithEmailAndPassword(auth, email, password);
       }
     } catch (err: any) {
-      console.error("Email auth error:", err);
-      const msg = String(err?.message || '').toLowerCase();
-      const code = String(err?.code || '').toLowerCase();
-      const isSuspended = msg.includes('suspended') || code.includes('suspended');
-      
-      if (isSuspended && onLocalLogin) {
-        console.warn("Firebase suspended. Falling back to Local Sandbox Mode.");
+      if (isFirebaseServiceError(err) && onLocalLogin) {
+        console.warn("Firebase Auth unavailable. Falling back to Local Sandbox Mode.");
+        try { (window as any).__firebase_suspended = true; } catch (_e) {}
         onLocalLogin(email);
       } else {
+        console.warn("Email auth notice:", err?.code || err?.message);
         handleAuthError(err);
       }
     } finally {
@@ -153,7 +152,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     const demoEmail = 'demo@ai-openimage.com';
     const demoPassword = 'razorpaydemo123';
     
-    if (!auth) {
+    if (!auth || (window as any).__firebase_suspended) {
       if (onLocalLogin) {
         onLocalLogin(demoEmail);
       } else {
@@ -166,26 +165,84 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     try {
       await signInWithEmailAndPassword(auth, demoEmail, demoPassword);
     } catch (err: any) {
-      const msg = String(err?.message || '').toLowerCase();
       const code = String(err?.code || '').toLowerCase();
-      const isSuspended = msg.includes('suspended') || code.includes('suspended');
-      
-      if (isSuspended && onLocalLogin) {
-        console.warn("Firebase suspended. Falling back to Sandbox Mode.");
+      const canFallbackToSandbox =
+        isFirebaseServiceError(err) ||
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation' ||
+        code === 'auth/network-request-failed';
+
+      if (canFallbackToSandbox && onLocalLogin) {
+        console.warn("Firebase Demo Auth unavailable (" + (err?.code || 'service-denied') + "). Entering Local Sandbox Mode.");
+        if (isFirebaseServiceError(err)) {
+          try { (window as any).__firebase_suspended = true; } catch (_e) {}
+        }
         onLocalLogin(demoEmail);
       } else if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
         try {
           await createUserWithEmailAndPassword(auth, demoEmail, demoPassword);
         } catch (createErr: any) {
-          console.error("Demo account creation error:", createErr);
-          handleAuthError(createErr);
+          const createCode = String(createErr?.code || '').toLowerCase();
+          if ((isFirebaseServiceError(createErr) || createCode === 'auth/operation-not-allowed') && onLocalLogin) {
+            onLocalLogin(demoEmail);
+          } else {
+            console.warn("Demo account creation notice:", createErr?.code || createErr?.message);
+            handleAuthError(createErr);
+          }
         }
       } else {
-        console.error("Demo auth error:", err);
+        console.warn("Demo auth notice:", err?.code || err?.message);
         handleAuthError(err);
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const [isAutoKeyLoading, setIsAutoKeyLoading] = useState(false);
+
+  const handleLoginWithAutoKey = async () => {
+    if (!auth) {
+      setError("Firebase auth is not initialized. Please check your configuration.");
+      return;
+    }
+    setError(null);
+    setIsAutoKeyLoading(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.addScope('https://www.googleapis.com/auth/cloud-platform');
+      provider.setCustomParameters({ prompt: 'select_account' });
+
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const accessToken = credential?.accessToken;
+
+      if (accessToken) {
+        try {
+          const res = await fetch('/api/provision-gemini-key', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${accessToken}`
+            }
+          });
+          const data = await res.json();
+          if (data.success && data.apiKey) {
+            localStorage.setItem('fashion_ai_gemini_key', data.apiKey);
+            if (result.user && db) {
+              await updateDoc(doc(db, 'users', result.user.uid), {
+                customGeminiApiKey: data.apiKey
+              }).catch(() => {});
+            }
+          }
+        } catch (provErr) {
+          console.warn("Auto-provision notice:", provErr);
+        }
+      }
+    } catch (err: any) {
+      handleAuthError(err);
+    } finally {
+      setIsAutoKeyLoading(false);
     }
   };
 
@@ -198,13 +255,9 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: any) {
-      const msg = String(err?.message || '').toLowerCase();
-      const code = String(err?.code || '').toLowerCase();
-      const isSuspended = msg.includes('suspended') || code.includes('suspended');
-      
       if (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request') {
-        if (isSuspended) {
-          console.warn("Suspended Firebase API Key during Google Popup Login.");
+        if (isFirebaseServiceError(err)) {
+          console.warn("Firebase Auth unavailable during Google Popup Login.");
         } else {
           console.error("Error signing in with Google Popup:", err);
         }
@@ -222,12 +275,8 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
     try {
       await signInWithRedirect(auth, googleProvider);
     } catch (err: any) {
-      const msg = String(err?.message || '').toLowerCase();
-      const code = String(err?.code || '').toLowerCase();
-      const isSuspended = msg.includes('suspended') || code.includes('suspended');
-      
-      if (isSuspended) {
-        console.warn("Suspended Firebase API Key during Google Redirect Login.");
+      if (isFirebaseServiceError(err)) {
+        console.warn("Firebase Auth unavailable during Google Redirect Login.");
       } else {
         console.error("Error signing in with Google Redirect:", err);
       }
@@ -251,7 +300,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
                 if (fallback) fallback.style.display = 'flex';
               }}
             />
-            <div id="loso-fallback" className="hidden w-full h-full bg-indigo-100 dark:bg-indigo-900/50 rounded-2xl items-center justify-center shadow-inner transition-colors">
+            <div id="logo-fallback" className="hidden w-full h-full bg-indigo-100 dark:bg-indigo-900/50 rounded-2xl items-center justify-center shadow-inner transition-colors">
               <Sparkles className="w-10 h-10 text-indigo-600 dark:text-indigo-400" />
             </div>
           </div>
@@ -289,7 +338,7 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
                   className="w-full flex items-center justify-center gap-3 bg-gradient-to-r from-indigo-600 via-purple-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white px-6 py-4 rounded-xl font-bold text-lg shadow-lg shadow-indigo-500/25 hover:shadow-indigo-500/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer"
                 >
                   <Sparkles className="w-5 h-5 animate-pulse text-yellow-300" />
-                  Enter Sandbox Mode (सैंडबॉक्स)
+                  Enter Sandbox Mode
                 </button>
               )}
             </div>
@@ -352,6 +401,25 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
                   Demo User: <span className="font-semibold text-gray-600 dark:text-gray-300 select-all">demo@ai-openimage.com</span><br />
                   Password: <span className="font-semibold text-gray-600 dark:text-gray-300 select-all">razorpaydemo123</span>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleLoginWithAutoKey}
+                  disabled={isSubmitting || isAutoKeyLoading}
+                  className="w-full flex items-center justify-center gap-3 bg-gradient-to-r from-indigo-600 via-purple-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white px-6 py-3.5 rounded-xl font-medium transition-all shadow-md shadow-indigo-500/20 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-70 cursor-pointer"
+                >
+                  {isAutoKeyLoading ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span>Creating & Linking Gemini Key...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Key className="w-5 h-5 text-yellow-300" />
+                      <span>Google Login + Auto Gemini Key</span>
+                    </>
+                  )}
+                </button>
 
                 <button
                   onClick={handleLoginPopup}

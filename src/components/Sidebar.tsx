@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { AppState, AppMode, Gender, Pose, StyleExtra, BackgroundType, ImageQuality, AspectRatio, Preset, CreationType, VideoResolution, getGenerationCost } from '../types';
+import { AppState, AppMode, Gender, Pose, StyleExtra, BackgroundType, ImageQuality, AspectRatio, Preset, CreationType, VideoResolution } from '../types';
 import { Uploader } from './Uploader';
-import { Sliders, Palette, Layout, Wand2, Image as ImageIcon, Bookmark, Save, Trash2, Sparkles, Gem, ShieldCheck, Ruler, Scissors, Plus } from 'lucide-react';
+import { Sliders, Palette, Layout, Wand2, Image as ImageIcon, Bookmark, Save, Trash2, Sparkles, Gem, ShieldCheck, Ruler, Scissors, Plus, Key, Lock, KeyRound } from 'lucide-react';
 import { FidelityMode } from '../types';
 
 interface SidebarProps {
@@ -9,26 +9,62 @@ interface SidebarProps {
   setState: React.Dispatch<React.SetStateAction<AppState>>;
   onGenerate: () => void;
   isGenerating: boolean;
-  onUpgradeToPro: () => void;
+  onUpgradeToPro?: () => void;
   presets: Preset[];
   onSavePreset: (name: string) => void;
   onLoadPreset: (preset: Preset) => void;
   onDeletePreset: (id: string) => void;
-  userCredits: number;
-  freeGenerationsUsed: number;
+  geminiApiKey?: string | null;
+  onOpenKeyModal?: () => void;
+  isLicensed?: boolean;
+  onOpenLicenseModal?: () => void;
 }
 
-export function Sidebar({ state, setState, onGenerate, isGenerating, onUpgradeToPro, presets, onSavePreset, onLoadPreset, onDeletePreset, userCredits, freeGenerationsUsed }: SidebarProps) {
+export function Sidebar({ 
+  state, 
+  setState, 
+  onGenerate, 
+  isGenerating, 
+  onUpgradeToPro, 
+  presets, 
+  onSavePreset, 
+  onLoadPreset, 
+  onDeletePreset, 
+  geminiApiKey,
+  onOpenKeyModal,
+  isLicensed = false,
+  onOpenLicenseModal
+}: SidebarProps) {
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
 
+  const [customApiKey, setCustomApiKey] = useState(() => {
+    try {
+      return geminiApiKey || localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY") || "";
+    } catch (e) {
+      return "";
+    }
+  });
+
+  const handleApiKeyChange = (val: string) => {
+    setCustomApiKey(val);
+    try {
+      if (val.trim()) {
+        localStorage.setItem("USER_GEMINI_API_KEY", val.trim());
+      } else {
+        localStorage.removeItem("USER_GEMINI_API_KEY");
+      }
+    } catch (e) {}
+  };
+
   const handleEnhancePrompt = async () => {
     if (!state.customPrompt.trim()) return;
     
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      alert("API key is missing. Please check your environment variables.");
+    const saved = geminiApiKey || customApiKey || localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY") || "";
+    const apiKey = saved.trim();
+    if (!apiKey || apiKey.length < 15 || apiKey === 'PROXY') {
+      if (onOpenKeyModal) onOpenKeyModal();
       return;
     }
 
@@ -80,30 +116,8 @@ export function Sidebar({ state, setState, onGenerate, isGenerating, onUpgradeTo
             </div>
             AI Open Image
           </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Generate high-res model photos</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Generate high-res model & catalog photos</p>
         </div>
-        {userCredits > 0 ? (
-          <div className="flex items-center justify-between bg-indigo-50 dark:bg-indigo-900/20 px-4 py-2 rounded-xl border border-indigo-100 dark:border-indigo-800/50">
-            <span className="text-sm font-medium text-indigo-900 dark:text-indigo-100">Balance</span>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{userCredits} Credits</span>
-              <button 
-                onClick={onUpgradeToPro}
-                className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded-md font-bold hover:bg-indigo-700 transition-colors"
-              >
-                BUY
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button 
-            onClick={onUpgradeToPro}
-            className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white px-4 py-2 rounded-xl border border-indigo-500 shadow-sm transition-all"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span className="text-sm font-bold">Buy Credits</span>
-          </button>
-        )}
       </div>
 
       <div className="p-6 flex-1 space-y-8 overflow-y-auto">
@@ -575,7 +589,7 @@ export function Sidebar({ state, setState, onGenerate, isGenerating, onUpgradeTo
 
           {state.creationType === 'Catalogue' && (
             <div>
-              <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Catalogue Pages (Charge multiplier)</label>
+              <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Catalogue Pages (Total Pages)</label>
               <select
                 value={state.cataloguePages}
                 onChange={e => {
@@ -1133,65 +1147,95 @@ export function Sidebar({ state, setState, onGenerate, isGenerating, onUpgradeTo
 
       <div className="p-6 border-t border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 space-y-3 transition-colors shrink-0 mt-auto">
 
-        <div className="flex items-center justify-between text-sm mb-2">
-          <span className="text-gray-600 dark:text-gray-400 font-medium">Generation Cost:</span>
-          <span className="font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-            {(() => {
-              const cost = getGenerationCost(state);
-              return `${cost} Credits`;
-            })()}
-          </span>
+        {/* Gemini API Key Status or Quick Setup */}
+        {geminiApiKey ? (
+          <div className="flex items-center justify-between text-xs px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300">
+            <span className="flex items-center gap-1.5 font-medium">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              Gemini Key: Active
+            </span>
+            {onOpenKeyModal && (
+              <button 
+                type="button" 
+                onClick={onOpenKeyModal} 
+                className="hover:underline text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer"
+              >
+                Change
+              </button>
+            )}
+          </div>
+        ) : (
+          <button 
+            type="button"
+            onClick={onOpenKeyModal} 
+            className="w-full flex items-center justify-between text-xs px-3 py-2.5 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/30 dark:to-orange-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:shadow-xs transition-all cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <Key className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              1-Click Gemini Key Setup
+            </span>
+            <span className="text-[10px] font-bold bg-amber-200 dark:bg-amber-900/60 px-2 py-0.5 rounded-md text-amber-900 dark:text-amber-200">
+              Create
+            </span>
+          </button>
+        )}
+
+        {/* App License Gate Status */}
+        <div className="mb-3">
+          {isLicensed ? (
+            <div className="flex items-center justify-between p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+              <span className="text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                License Active
+              </span>
+              <span className="text-[10px] bg-emerald-200 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-bold px-2 py-0.5 rounded-md">
+                Unlimited
+              </span>
+            </div>
+          ) : (
+            <div 
+              onClick={onOpenLicenseModal}
+              className="flex items-center justify-between p-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/40 border border-amber-200 dark:border-amber-800/60 text-xs cursor-pointer transition-colors"
+            >
+              <span className="text-amber-800 dark:text-amber-300 font-semibold flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                License Required
+              </span>
+              <span className="text-[10px] bg-indigo-600 text-white font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                <KeyRound className="w-3 h-3" /> Activate
+              </span>
+            </div>
+          )}
         </div>
+
         <button
-          onClick={onGenerate}
+          onClick={!isLicensed && onOpenLicenseModal ? onOpenLicenseModal : onGenerate}
           disabled={
             isGenerating || 
-            (state.mode === 'catalogue' 
-              ? (!state.catalogueModels || state.catalogueModels.every(m => 
-                  !m.outfitImage && !m.dressTopImage && !m.dressBottomImage && !m.dressDupattaImage && !m.sareeImage && !m.blouseImage
-                ))
-              : state.mode === 'saree' 
-                ? (!state.sareeImage && !state.blouseImage) 
-                : (state.garmentType === 'Dress' 
-                    ? (!state.dressTopImage && !state.dressBottomImage && !state.dressDupattaImage) 
-                    : !state.outfitImage)) ||
-            (state.background === 'Uploaded' && !state.backgroundImage) ||
-            (() => {
-              const isFreeTier = state.outputFormat === 'image' && state.quality === 'Low Res (Free)';
-              if (isFreeTier && freeGenerationsUsed >= 3) return true;
-              
-              const cost = getGenerationCost(state);
-              return userCredits < cost;
-            })()
+            (isLicensed && (
+              (state.mode === 'catalogue' 
+                ? (!state.catalogueModels || state.catalogueModels.every(m => 
+                    !m.outfitImage && !m.dressTopImage && !m.dressBottomImage && !m.dressDupattaImage && !m.sareeImage && !m.blouseImage
+                  ))
+                : state.mode === 'saree' 
+                  ? (!state.sareeImage && !state.blouseImage) 
+                  : (state.garmentType === 'Dress' 
+                      ? (!state.dressTopImage && !state.dressBottomImage && !state.dressDupattaImage) 
+                      : !state.outfitImage)) ||
+              (state.background === 'Uploaded' && !state.backgroundImage)
+            ))
           }
-          className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
+          className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
         >
           {isGenerating ? (
             <>
               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               Generating...
             </>
-          ) : (() => {
-              const isFreeTier = state.outputFormat === 'image' && state.quality === 'Low Res (Free)';
-              if (isFreeTier && freeGenerationsUsed >= 3) return 'limit_reached';
-              
-              const cost = getGenerationCost(state);
-              return userCredits < cost ? 'insufficient' : 'ok';
-            })() === 'limit_reached' ? (
+          ) : !isLicensed ? (
             <>
-              <Wand2 className="w-4 h-4" />
-              Free Limit Reached (Upgrade)
-            </>
-          ) : (() => {
-              const isFreeTier = state.outputFormat === 'image' && state.quality === 'Low Res (Free)';
-              if (isFreeTier && freeGenerationsUsed >= 3) return 'limit_reached';
-              
-              const cost = getGenerationCost(state);
-              return userCredits < cost ? 'insufficient' : 'ok';
-            })() === 'insufficient' ? (
-            <>
-              <Wand2 className="w-4 h-4" />
-              Insufficient Credits
+              <Lock className="w-4 h-4" />
+              Enter License Key (Unlock Studio)
             </>
           ) : (
             <>

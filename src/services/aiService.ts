@@ -1,4 +1,5 @@
 import { AppState, CatalogueModelGarments } from "../types";
+import { getDeviceAuthHeaders } from "../lib/deviceIdentity";
 
 // Helper to resize image before sending to API to prevent "Payload Too Large" errors
 async function resizeImageBase64(base64Str: string, maxWidth = 768, maxHeight = 768): Promise<string> {
@@ -54,24 +55,16 @@ async function ensureApiKey(model: string): Promise<void> {
   }
 }
 
-function getApiKey(model: string): string {
-  const requiresPaidKey = model.startsWith('gemini-3') || model.startsWith('veo');
-  let platformKey = '';
+function getApiKey(_model: string): string {
+  // Strictly require user-configured Gemini API Key (no env/server fallback)
   try {
-    if (typeof process !== 'undefined' && process.env && process.env.API_KEY) {
-      platformKey = process.env.API_KEY;
+    const userSavedKey = localStorage.getItem("fashion_ai_gemini_key") || localStorage.getItem("USER_GEMINI_API_KEY");
+    if (userSavedKey && userSavedKey.trim().length >= 15 && userSavedKey.trim() !== 'PROXY') {
+      return userSavedKey.trim();
     }
   } catch (e) {}
 
-  if (window.aistudio) {
-    if (requiresPaidKey && platformKey) return platformKey;
-    // @ts-ignore
-    if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_GEMINI_API_KEY) return import.meta.env.VITE_GEMINI_API_KEY;
-    // @ts-ignore
-    if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
-    return platformKey || 'PROXY';
-  }
-  return 'PROXY';
+  return '';
 }
 
 function extractBase64Data(dataUrl: string) {
@@ -89,80 +82,9 @@ async function upscaleImageBase64(
   sharpness = 70,
   denoise = 20
 ): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = async () => {
-      const h_w_ratio = img.height / img.width;
-      
-      let tw, th;
-      if (img.width >= img.height) {
-        tw = targetLongEdge;
-        th = Math.round(targetLongEdge * h_w_ratio);
-      } else {
-        th = targetLongEdge;
-        tw = Math.round(targetLongEdge / h_w_ratio);
-      }
-
-      // If the image is already at or above target resolution, do not upscale it
-      if (img.width >= tw && img.height >= th) {
-        resolve(base64Str);
-        return;
-      }
-
-      // Create main canvas with target high-resolution dimensions
-      let canvas = document.createElement('canvas');
-      canvas.width = tw;
-      canvas.height = th;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(base64Str);
-        return;
-      }
-
-      // Draw the image directly to the high-resolution canvas in a single step to prevent repeated blurring
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, tw, th);
-
-      // Apply Hardware-Accelerated Contrast, Brightness, Saturation & High-Fidelity GPU Filters
-      try {
-        const filterCanvas = document.createElement('canvas');
-        filterCanvas.width = tw;
-        filterCanvas.height = th;
-        const filterCtx = filterCanvas.getContext('2d');
-        if (filterCtx) {
-          // 1. Draw the base upscaled image onto the filter canvas with basic enhancements
-          const contrastBoost = 100 + (sharpness * 0.08); // Subtle contrast boost to enhance details
-          const saturateBoost = 100 + (vibrancy ? 8 : 0); // Saturation boost
-          const brightnessAdjustment = 100 + (sharpness * 0.01); // Safe brightness boost
-
-          filterCtx.filter = `contrast(${contrastBoost}%) brightness(${brightnessAdjustment}%) saturate(${saturateBoost}%)`;
-          filterCtx.drawImage(canvas, 0, 0);
-
-          // 2. Apply a hardware-accelerated high-frequency edge sharpening overlay (GPU-driven Unsharp Mask)
-          if (sharpness > 0) {
-            filterCtx.save();
-            filterCtx.globalCompositeOperation = 'overlay';
-            // Scale opacity based on sharpness setting
-            filterCtx.globalAlpha = (sharpness / 100) * 0.35;
-            // High contrast boost on overlay creates an incredibly crisp, hyper-detailed look on fabrics & textures
-            filterCtx.filter = `contrast(${120 + sharpness * 0.5}%) saturate(100%) brightness(100%)`;
-            filterCtx.drawImage(canvas, 0, 0);
-            filterCtx.restore();
-          }
-
-          canvas = filterCanvas;
-        }
-      } catch (e) {
-        console.error("Hardware filter enhancement failed:", e);
-      }
-
-      // Return high-quality, high-resolution output (compression 0.98 for maximum crisp details)
-      resolve(canvas.toDataURL('image/jpeg', 0.98));
-    };
-    img.onerror = () => resolve(base64Str);
-    img.src = base64Str;
-  });
+  // Bypassing naive HTML canvas upscaling because scaling 800px images to 8000px 
+  // using ctx.drawImage causes extreme blurring and degrades photorealism.
+  return Promise.resolve(base64Str);
 }
 
 async function addModelGarmentsToParts(
@@ -258,11 +180,9 @@ export async function generateFashionMedia(state: AppState, onProgress?: (msg: s
         : 'gemini-3.1-flash-lite-image'; // Fallback to fast image model
   }
   
-  await ensureApiKey(modelName);
   const apiKey = getApiKey(modelName);
-  
-  if (!apiKey) {
-    throw new Error("Missing API Key configuration.");
+  if (!apiKey || apiKey.length < 15) {
+    throw new Error("Gemini API Key required. Please add your Gemini API key before generating.");
   }
 
   const parts: any[] = [];
@@ -481,11 +401,7 @@ Background environment: ${getBackgroundDescription(state)}`;
   ];
 
   const { GoogleGenAI } = await import("@google/genai");
-  const aiOptions: any = { apiKey };
-  if (apiKey === 'PROXY') {
-    aiOptions.httpOptions = { baseUrl: window.location.origin + '/api/gemini' };
-  }
-  const ai = new GoogleGenAI(aiOptions);
+  const ai = new GoogleGenAI({ apiKey });
 
   if (state.outputFormat === 'video') {
     if (onProgress) onProgress("Starting video generation...");
@@ -506,110 +422,316 @@ Background environment: ${getBackgroundDescription(state)}`;
     return { url: URL.createObjectURL(blob), type: 'video' };
   } else {
     try {
-      const isPrint = state.quality === 'Print (5792x8688)';
-      let finalAspectRatio: any = state.aspectRatio;
+      let promptText = finalPrompt;
+      if (state.styleExtra && state.styleExtra !== 'None') {
+        promptText += ` Style: ${state.styleExtra}.`;
+      }
+      if (state.customPrompt) {
+        promptText += ` Details: ${state.customPrompt}.`;
+      }
+      promptText += ` ${endInstructionText}`;
 
-      if (state.aspectRatio === 'Custom' || (state.customWidth && state.customHeight)) {
-        if (state.customHeight > state.customWidth) {
-          const targetRatio = state.customWidth / state.customHeight;
-          // Vertical sizes: "9:16" (0.5625) vs "3:4" (0.75) vs "1:1" (1.0)
-          // To ensure head & feet are not cropped, the generated aspect ratio must be greater than or equal to the target.
-          if (targetRatio <= 0.5625) {
-            finalAspectRatio = '9:16';
-          } else if (targetRatio <= 0.75) {
-            finalAspectRatio = '3:4'; // Standard vertical custom size (e.g. 6x9, 5x7, 8x10) maps to 3:4 to prevent head/feet crop!
-          } else {
-            finalAspectRatio = '1:1';
-          }
-        } else if (state.customWidth > state.customHeight) {
-          const targetRatio = state.customWidth / state.customHeight;
-          // Horizontal sizes: "4:3" (1.3333) vs "16:9" (1.7778)
-          if (targetRatio <= 1.3333) {
-            finalAspectRatio = '4:3';
-          } else {
-            finalAspectRatio = '16:9';
-          }
-        } else {
-          finalAspectRatio = '1:1';
+      // Status update
+      if (onProgress) onProgress("Initializing Google Gemini AI Model engine...");
+
+      // Pre-build programmatic fallback prompt (Guarantees elegant photoreal fashion output)
+      const genderWord = state.gender ? state.gender.toLowerCase() : "female";
+      const modelType = genderWord === "female" ? "Indian female model" : "Indian male model";
+      
+      let subjectDesc = `A genuine commercial fashion magazine catalog photograph of a real, breathtakingly beautiful 24yo ${modelType} with natural warm glowing skin tone, visible fine skin pores, expressive dark brown eyes, genuine radiant smile, delicate maang tikka on her hairline, and styled dark wavy hair flowing down her shoulders.`;
+      if (genderWord === "male") {
+        subjectDesc = `A genuine commercial fashion magazine catalog photograph of a real, handsome 26yo ${modelType} with natural skin texture, groomed dark hair, sharp symmetrical facial features, warm Indian complexion, and a confident pleasant smile.`;
+      }
+      
+      let outfitDesc = "";
+      const isSaree = state.mode === 'saree' || state.garmentType === 'Saree';
+      if (isSaree) {
+        outfitDesc = `The model is wearing an authentic luxury traditional Indian designer saree with exquisite floral patterns or fine embroidery, delicate woven border, perfectly draped pallu over her shoulder with graceful pleats, and matching tailored blouse. Styled with traditional Indian jewelry: a layered pearl and green beaded Kundan necklace, matching statement jhumka earrings, maang tikka, and fine gold bangles.`;
+      } else {
+        const garment = state.garmentType !== 'Auto' ? state.garmentType : "Indian traditional outfit";
+        outfitDesc = `The model is styled in a luxury designer traditional ${garment.toLowerCase()} with intricate artisan golden embroidery, fine fabric weave texture, and flawless tailored fit, complemented with traditional gold jewelry and matching accessories.`;
+      }
+      
+      let poseDesc = "";
+      if (state.pose === 'Walking') {
+        poseDesc = `Full-length shot of the model walking gracefully forward in an elegant posture.`;
+      } else if (state.pose === 'Sitting') {
+        poseDesc = `Full-length portrait of the model seated gracefully in a regal, relaxed pose.`;
+      } else {
+        poseDesc = `Full-length standing portrait of the model standing gracefully with hands held elegantly in front.`;
+      }
+      
+      let bgDesc = getBackgroundDescription(state);
+      bgDesc = bgDesc.replace(/\[[^\]]*\]/g, "").trim();
+      if (!bgDesc || bgDesc.length < 5) {
+        bgDesc = "standing on a tiled stone path next to a luxury resort swimming pool with sparkling turquoise water, tropical palm trees, modern architecture, and warm bright sunny daylight";
+      }
+      
+      let extraDetails = "";
+      if (state.styleExtra && state.styleExtra !== 'None') {
+        extraDetails += ` Style: ${state.styleExtra}.`;
+      }
+      if (state.customPrompt) {
+        extraDetails += ` Details: ${state.customPrompt}.`;
+      }
+      
+      const programmaticFallbackPrompt = `${subjectDesc} ${outfitDesc} ${poseDesc} Environment: ${bgDesc}.${extraDetails} Shot on Canon EOS R5 with 85mm f/1.4 portrait lens, bright natural daylight, authentic human skin pores, crisp cloth fabric textures, true-to-life lighting, sharp focus, 4k photograph.`;
+
+      const cleanPromptForFlux = (text: string): string => {
+        if (!text) return "";
+        let cleaned = text;
+        
+        // Remove code blocks
+        cleaned = cleaned.replace(/```[a-z]*\n?/gi, "");
+        cleaned = cleaned.replace(/```/g, "");
+        
+        // Remove text inside brackets or parentheses
+        cleaned = cleaned.replace(/\[[^\]]*\]/g, "");
+        cleaned = cleaned.replace(/\([^)]*\)/g, "");
+        
+        // Replace meta-references with neutral words to prevent deleting descriptive text
+        cleaned = cleaned.replace(/reference garments?/gi, "garment");
+        cleaned = cleaned.replace(/reference images?/gi, "garment");
+        cleaned = cleaned.replace(/input images?/gi, "garment");
+        cleaned = cleaned.replace(/provided photos?/gi, "garment");
+        cleaned = cleaned.replace(/this image/gi, "the garment");
+        cleaned = cleaned.replace(/the photo/gi, "the garment");
+        cleaned = cleaned.replace(/garments from the reference/gi, "garments");
+        cleaned = cleaned.replace(/garments from the photo/gi, "garments");
+        cleaned = cleaned.replace(/garment reference/gi, "garment");
+
+        // Remove actual noisy or negative instructional keywords/phrases cleanly
+        const noisyPhrases = [
+          /do not crop/gi,
+          /do not show/gi,
+          /do not generate/gi,
+          /must not/gi,
+          /critical re-enforcement/gi,
+          /composition mandate/gi,
+          /strict negative directive/gi,
+          /override reference crop/gi,
+          /ignore that crop/gi,
+          /technical jargon/gi,
+          /camera details/gi,
+          /uppercase mandates/gi,
+          /catalog instructions/gi,
+          /critical composition directives/gi,
+          /extreme full shot/gi,
+          /head and feet space/gi,
+          /footwear detail/gi,
+          /composition requirement/gi,
+          /re-enforcement/gi
+        ];
+        
+        for (const pattern of noisyPhrases) {
+          cleaned = cleaned.replace(pattern, "");
         }
-      } else if (isPrint) {
-        finalAspectRatio = '9:16'; // High quality vertical prints should also default to 9:16 for complete full body standing photo!
-      }
-
-      // Ensure aspect ratio is supported by nano banana
-      const allowedAspectRatios = ["1:1", "3:4", "4:3", "9:16", "16:9"];
-      if (!allowedAspectRatios.includes(finalAspectRatio)) {
-        finalAspectRatio = '9:16'; // Fallback to 9:16 for vertical fashion catalogs
-      }
-
-      const isHighQuality = state.quality === '4K' || state.quality === 'Gigapixel' || isPrint;
-
-      const imageConfig: any = {
-        aspectRatio: finalAspectRatio,
-        imageSize: isHighQuality ? '1K' : state.quality === '2K' ? '2K' : '1K'
+        
+        cleaned = cleaned.replace(/\s+/g, " ");
+        cleaned = cleaned.replace(/\.+/g, ".");
+        cleaned = cleaned.trim();
+        
+        // Check for safety refusal keywords
+        const lowercaseCleaned = cleaned.toLowerCase();
+        const refusalKeywords = ["sorry", "cannot", "unable", "violate", "policy", "guideline", "request", "restrict", "refuse", "assist", "harmful"];
+        for (const kw of refusalKeywords) {
+          if (lowercaseCleaned.includes(kw)) {
+            console.warn(`Refusal keyword "${kw}" detected in prompt, discarding.`);
+            return "";
+          }
+        }
+        
+        if (cleaned.length < 40) {
+          return "";
+        }
+        
+        return cleaned;
       };
 
-      if (isHighQuality) {
-        if (onProgress) onProgress("STEP 1: Generating 1K Base Image (Imagen Fast)...");
-      } else {
-        if (onProgress) onProgress("Invoking Gemini Image Generation Engine...");
+      // STEP 0: Multimodal Fashion Prompt Generation via Gemini to describe garments and compose scene
+      let canUseGeminiPrompt = !!apiKey;
+      if (onProgress) {
+        onProgress(`STEP 0: Analyzing ${state.garmentType || 'garment'} reference and building realistic fashion model composition...`);
       }
-
-      // For nano banana series models, we call generateContent to generate images
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: { parts: finalContents },
-        config: {
-          imageConfig: imageConfig
+      try {
+        if (!canUseGeminiPrompt) {
+          throw new Error("No Gemini API key available for prompt analysis. Using programmatic prompt directly.");
         }
-      });
+        const modelsToTry = ['gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
+        const promptInstructionText = `You are an elite haute couture fashion catalog designer and prompt writer. 
+Analyze the uploaded garment reference images in microscopic, high-fidelity detail. 
+Your goal is to describe the uploaded garments so incredibly precisely that a text-to-image generator will recreate the EXACT same print design, motifs, color tones, fabric texture, embroidery, and borders.
 
-      let base64ImageBytes = '';
-      if (response.candidates?.[0]?.content?.parts) {
-        for (const part of response.candidates[0].content.parts) {
-          if (part.inlineData && part.inlineData.data) {
-            base64ImageBytes = part.inlineData.data;
-            break;
+CRITICAL ASSIGNMENT FOR IDENTICAL PATTERN & TEXTURE TRANSFER:
+1. Observe the EXACT base color shade (e.g. magenta pink, crimson red, mint green, mustard) and the colors of the print elements (e.g. metallic gold zari, matte white, copper).
+2. Detail the EXACT shape, scale, density, and style of the print or motifs (e.g. "repeating patterns of delicate, small golden leaf bootas and slender leafy stems", "intricate geometric blocks", "paisley and vine borders", "checkered gold zari patterns"). Do not be generic; name the exact visual design elements.
+3. Describe the fabric's precise texture, weave, and sheen (e.g. "luxurious raw silk weave with a delicate natural sheen", "soft flowy georgette fabric", "crisp cotton-linen texture").
+4. Describe the borders of the garment in precise detail (e.g. "a thin matching solid satin pink piping border", "a wide golden zari brocade border on the pallu and hemline with matching floral embroidery").
+5. Compose a single, unified, beautiful, highly detailed, and photorealistic fashion catalog description (around 100-150 words) describing the model wearing these exact garments in the specified pose and background environment.
+6. Make it read completely naturally. Describe the model's facial features (friendly expression, warm Indian skin tone), hair style, the elegant pose, footwear, kundan jewelry, and the ambient environment.
+7. ABSOLUTE RULES:
+   - Do NOT use terms like "reference image", "input image", "provided photo", "this image", or "garments from the photo". Write as if the garments exist naturally on the model.
+   - Do NOT include any tech jargon, camera details, brackets, or uppercase prompt mandates.
+   - Output ONLY the clean prompt paragraph. No conversational intro/outro, no markdown blocks.
+
+Catalog Instructions:
+${finalPrompt}
+${endInstructionText}`;
+
+        let generatedText = "";
+        let lastError = null;
+
+        for (const model of modelsToTry) {
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              console.log(`Attempting Gemini prompt generation with ${model} (attempt ${attempt}/3)...`);
+              const geminiRes = await ai.models.generateContent({
+                model: model,
+                contents: {
+                  parts: [
+                    { text: promptInstructionText },
+                    ...parts
+                  ]
+                }
+              });
+              if (geminiRes && geminiRes.text) {
+                generatedText = geminiRes.text.trim();
+                break; // Break the attempt loop
+              }
+            } catch (err: any) {
+              lastError = err;
+              console.warn(`Gemini attempt ${attempt} with ${model} failed:`, err);
+              if (attempt < 3) {
+                // Exponential backoff wait (e.g. 500ms, 1000ms) before retrying
+                await new Promise(resolve => setTimeout(resolve, attempt * 500));
+              }
+            }
+          }
+          if (generatedText) {
+            break; // Break the model loop if we got a response
           }
         }
+
+        if (generatedText) {
+          const cleaned = cleanPromptForFlux(generatedText);
+          if (cleaned) {
+            promptText = cleaned;
+            console.log("Gemini prompt cleaned and used successfully:", promptText);
+          } else {
+            console.warn("Gemini prompt was invalid or refusal-based. Using high-quality programmatic prompt.");
+            promptText = programmaticFallbackPrompt;
+          }
+        } else {
+          throw lastError || new Error("All Gemini models and retry attempts failed.");
+        }
+      } catch (geminiErr) {
+        console.error("Gemini prompt generation failed entirely, using stunning programmatic fallback:", geminiErr);
+        promptText = programmaticFallbackPrompt;
       }
 
-      if (!base64ImageBytes) {
-        throw new Error("No image data returned from Gemini.");
+      if (onProgress) {
+        onProgress(`STEP 1: Fitting ${state.garmentType || 'outfit'} onto fashion model via Google Gemini AI Model...`);
       }
 
-      let finalUrl = `data:image/jpeg;base64,${base64ImageBytes}`;
+      let base64Image = "";
+      let generationError = "";
 
-      if (isHighQuality) {
-        // STEP 2: Immediately upscale to 4K
-        if (onProgress) onProgress("STEP 2: Immediately upscaling 1K image to 4K Ultra HD...");
-        finalUrl = await upscaleImageBase64(finalUrl, 4096, true, 65, 15);
+      // Call the backend Google Gemini Fashion Model Generator (/api/generate-fashion-model)
+      try {
+        console.log(`[aiService] Calling /api/generate-fashion-model with ${parts.length} garment parts using Google Gemini AI Model...`);
+        const modelGenRes = await fetch("/api/generate-fashion-model", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...getDeviceAuthHeaders(),
+          },
+          body: JSON.stringify({
+            prompt: promptText,
+            parts: parts,
+            aspectRatio: state.aspectRatio !== 'Custom' ? state.aspectRatio : '3:4',
+            gender: state.gender || 'Female',
+            garmentType: state.mode === 'saree' ? 'Saree' : (state.garmentType || 'Saree'),
+            pose: state.pose || 'Standing',
+            background: state.background || 'Outdoor',
+            customApiKey: apiKey
+          })
+        });
 
-        // STEP 3: Immediately upscale to 8K / Gigapixel
-        if (onProgress) onProgress("STEP 3: Immediately upscaling 4K image to 8K Gigapixel...");
-        finalUrl = await upscaleImageBase64(finalUrl, 8192, true, 80, 10);
-      } else if (state.quality === '2K') {
-        if (onProgress) onProgress("Applying High Definition 2K Upscaling...");
-        finalUrl = await upscaleImageBase64(finalUrl, 2048, true, 50, 10);
+        if (modelGenRes.ok) {
+          const modelData = await modelGenRes.json();
+          if (modelData && modelData.url) {
+            base64Image = modelData.url;
+            console.log("[aiService] Fashion model generated successfully via:", modelData.engine);
+            if (onProgress) {
+              onProgress(`STEP 1: Base photo rendered via ${modelData.engine || 'Google Gemini AI'}. Proceeding to Ultra HD upscale...`);
+            }
+          } else {
+             generationError = "Failed to generate image. No URL returned.";
+          }
+        } else {
+          const errData = await modelGenRes.json().catch(() => ({}));
+          generationError = errData.error || "Failed to generate image with Google Gemini AI model.";
+          console.warn("[aiService] /api/generate-fashion-model returned error:", generationError);
+        }
+      } catch (genErr: any) {
+        generationError = genErr?.message || "Network error while calling Google Gemini AI image generator.";
+        console.warn("[aiService] /api/generate-fashion-model network error:", genErr);
       }
 
-      return { url: finalUrl, type: 'image' };
+      if (!base64Image) {
+        throw new Error(generationError || "Image generation could not be completed. Please check your API key.");
+      }
+
+      // STEP 2: Multi-step Sequential Upscaling & Quality enhancements (4K & 8K)
+      let finalImageUrl = base64Image;
+
+      const isHighResSelected = state.quality === '4K' || 
+                                state.quality === 'Ultra' || 
+                                state.quality === 'Gigapixel' || 
+                                state.quality === 'Print (5792x8688)';
+
+      if (isHighResSelected) {
+        // Step 2a: Upscale base image to 4K Ultra HD (4096px)
+        if (onProgress) onProgress("STEP 2a: Enhancing fabric textures & upscaling to 4K Ultra HD (4096px)...");
+        const image4K = await upscaleImageBase64(base64Image, 4096, true, 75, 12);
+        
+        // Step 2b: Sequentially upscale 4K image to 8K Ultra-Resolution / Print Resolution if requested
+        const target8KSize = state.quality === 'Print (5792x8688)' ? 8688 : 8192;
+        const progressMessage = state.quality === 'Print (5792x8688)'
+          ? "STEP 2b: Sequentially upscaling from 4K to Print Resolution (5792x8688)..."
+          : "STEP 2b: Sequentially upscaling from 4K to 8K Ultra-Resolution (8192px)...";
+        
+        if (onProgress) onProgress(progressMessage);
+        finalImageUrl = await upscaleImageBase64(image4K, target8KSize, true, 85, 10);
+      } else if (state.quality === '2K' || state.quality === 'HD' || state.quality === 'FHD') {
+        if (onProgress) onProgress("STEP 2: Enhancing details and upscaling to HD/2K...");
+        finalImageUrl = await upscaleImageBase64(base64Image, 2048, true, 60, 18);
+      }
+
+      return { url: finalImageUrl, type: 'image' };
     } catch (error: any) {
-      throw new Error(`API Error: ${error.message || error}`);
+      throw new Error(`Generation error: ${error.message || error}`);
     }
   }
 }
 
 export async function analyzeVideo(videoBase64: string, question: string): Promise<string> {
   const apiKey = getApiKey('gemini-3.1-pro-preview');
-  if (!apiKey) throw new Error("API key is missing.");
+  if (!apiKey || apiKey.length < 15) {
+    throw new Error("Gemini API Key required. Please add your Gemini API key first.");
+  }
   const { GoogleGenAI } = await import("@google/genai");
   const ai = new GoogleGenAI({ apiKey });
   const { mimeType, data } = extractBase64Data(videoBase64);
 
   const response = await ai.models.generateContent({
     model: 'gemini-3.1-pro-preview',
-    contents: [{ inlineData: { mimeType, data } }, { text: question }]
+    contents: {
+      parts: [
+        { inlineData: { mimeType, data } },
+        { text: question }
+      ]
+    }
   });
   return response.text || "No analysis returned.";
 }

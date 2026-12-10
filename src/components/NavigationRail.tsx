@@ -1,21 +1,25 @@
 import React from 'react';
-import { Home, Settings, User, Wand2, Video, Image as ImageIcon, CreditCard, Sparkles } from 'lucide-react';
+import { Home, Settings, User, Wand2, Video, Image as ImageIcon, KeyRound, Sparkles, Camera, Lock, Printer, SlidersHorizontal } from 'lucide-react';
 import { auth } from '../lib/firebase';
 
 interface NavigationRailProps {
   currentView: string;
   setCurrentView: (view: string) => void;
+  isLicensed?: boolean;
 }
 
-export function NavigationRail({ currentView, setCurrentView }: NavigationRailProps) {
+export function NavigationRail({ currentView, setCurrentView, isLicensed = false }: NavigationRailProps) {
   const currentUser = auth?.currentUser;
   const navItems = [
-    { id: 'home', icon: Home, label: 'Home' },
-    { id: 'create', icon: Wand2, label: 'Create' },
-    { id: 'video', icon: Video, label: 'Video' },
-    { id: 'upscale', icon: Sparkles, label: 'Upscale' },
-    { id: 'pricing', icon: CreditCard, label: 'Pricing' },
-    { id: 'settings', icon: Settings, label: 'Settings' },
+    { id: 'home', icon: Home, label: 'Home', requiresLicense: false },
+    { id: 'studio', icon: Camera, label: 'Studio', requiresLicense: true },
+    { id: 'create', icon: Wand2, label: 'Create', requiresLicense: true },
+    { id: 'video', icon: Video, label: 'Video', requiresLicense: true },
+    { id: 'upscale', icon: Sparkles, label: 'Upscale', requiresLicense: true },
+    { id: 'color-studio', icon: SlidersHorizontal, label: 'Color Raw', requiresLicense: false },
+    { id: 'print-orders', icon: Printer, label: 'Print Orders', requiresLicense: false },
+    { id: 'license', icon: KeyRound, label: 'License', requiresLicense: false },
+    { id: 'settings', icon: Settings, label: 'Settings', requiresLicense: false },
   ];
 
   return (
@@ -29,16 +33,46 @@ export function NavigationRail({ currentView, setCurrentView }: NavigationRailPr
           {navItems.map(item => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
+            const isLocked = item.requiresLicense && !isLicensed;
+
             return (
               <button
                 key={item.id}
-                onClick={() => setCurrentView(item.id)}
-                className={`flex flex-col items-center justify-center p-3 rounded-xl transition-colors ${
-                  isActive ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50 hover:text-gray-900 dark:hover:text-white'
+                onClick={() => {
+                  if (isLocked) {
+                    setCurrentView('license');
+                  } else {
+                    setCurrentView(item.id);
+                  }
+                }}
+                className={`relative flex flex-col items-center justify-center p-3 rounded-xl transition-colors ${
+                  isActive
+                    ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400'
+                    : isLocked
+                      ? 'text-gray-400 dark:text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-700/30'
+                      : 'text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700/50 hover:text-gray-900 dark:hover:text-white'
                 }`}
-                title={item.label}
+                title={
+                  isLocked
+                    ? `${item.label} (License Required)`
+                    : item.id === 'print-orders'
+                      ? `${item.label} (Coming Soon)`
+                      : item.label
+                }
               >
-                <Icon className="w-6 h-6" />
+                <div className="relative">
+                  <Icon className="w-6 h-6" />
+                  {isLocked && (
+                    <span className="absolute -top-1 -right-1 bg-amber-500 text-white rounded-full p-0.5 shadow-xs">
+                      <Lock className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  {item.id === 'print-orders' && (
+                    <span className="absolute -top-1.5 -right-2.5 bg-amber-500 text-white text-[8px] font-extrabold uppercase px-1 py-px rounded shadow-xs">
+                      Soon
+                    </span>
+                  )}
+                </div>
                 <span className="text-[10px] font-medium mt-1">{item.label}</span>
               </button>
             );

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, Image as ImageIcon, Play, Sparkles, ZoomIn, ZoomOut, Maximize2, Move } from 'lucide-react';
+import { Download, Image as ImageIcon, Play, Sparkles, ZoomIn, ZoomOut, Maximize2, Move, Wand2, RefreshCw, Trash2, Check, Printer, SlidersHorizontal } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 import { AppState } from '../types';
@@ -11,9 +11,13 @@ interface ImagePreviewProps {
   state: AppState;
   onAnimate?: () => void;
   onUpscale?: () => void;
+  onOrderPrint?: () => void;
+  onOpenColorStudio?: () => void;
+  onRefineImage?: (instruction: string) => void;
+  onDownloaded?: () => void;
 }
 
-export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimate, onUpscale }: ImagePreviewProps) {
+export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimate, onUpscale, onOrderPrint, onOpenColorStudio, onRefineImage, onDownloaded }: ImagePreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
 
@@ -279,6 +283,10 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+
+    if (onDownloaded) {
+      setTimeout(() => onDownloaded(), 300);
+    }
   };
 
   const handleDownload = async () => {
@@ -422,6 +430,10 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+
+        if (onDownloaded) {
+          setTimeout(() => onDownloaded(), 300);
+        }
       } catch (err) {
         console.error("Failed to composite image on download", err);
         downloadRaw();
@@ -431,21 +443,39 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
     }
   };
 
+  const [refineText, setRefineText] = useState('');
+  const [isApplyingRefinement, setIsApplyingRefinement] = useState(false);
+
+  const handleApplyRefine = (instruction: string) => {
+    if (!instruction.trim()) return;
+    setIsApplyingRefinement(true);
+    if (onRefineImage) {
+      onRefineImage(instruction);
+    }
+  };
+
+  useEffect(() => {
+    if (!isGenerating) {
+      setIsApplyingRefinement(false);
+    }
+  }, [isGenerating]);
+
   const previewAspectRatio = (state.customWidth && state.customHeight)
     ? `${state.customWidth}/${state.customHeight}`
     : undefined;
 
   return (
-    <div className="flex-1 bg-gray-50 dark:bg-gray-900 p-8 relative overflow-hidden transition-colors flex flex-col">
-      <div 
-        ref={containerRef}
-        className={`w-full h-full flex items-center justify-center border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-2xl bg-gray-100 dark:bg-gray-800/30 overflow-hidden relative ${
-          zoomScale > 1 && !isTransformMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
-        }`}
-        onPointerDown={handleContainerPointerDown}
-        onPointerMove={handleContainerPointerMove}
-        onPointerUp={handleContainerPointerUp}
-      >
+    <div className="flex-1 bg-gray-50 dark:bg-gray-900 p-6 relative overflow-hidden transition-colors flex flex-col xl:flex-row gap-6 min-h-0">
+      <div className="flex-1 flex flex-col min-h-0 relative">
+        <div 
+          ref={containerRef}
+          className={`w-full h-full flex items-center justify-center border-2 border-dashed border-gray-300 dark:border-gray-700 rounded-2xl bg-gray-100 dark:bg-gray-800/30 overflow-hidden relative ${
+            zoomScale > 1 && !isTransformMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+          }`}
+          onPointerDown={handleContainerPointerDown}
+          onPointerMove={handleContainerPointerMove}
+          onPointerUp={handleContainerPointerUp}
+        >
         <AnimatePresence mode="wait">
           {isGenerating ? (
             <motion.div
@@ -561,11 +591,29 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
               </div>
 
               {/* Floating top right action bar */}
-              <div className="absolute top-4 right-4 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-[70]">
+              <div className="absolute top-4 right-4 flex flex-wrap justify-end gap-2 opacity-95 group-hover:opacity-100 transition-opacity z-[70]">
+                {image.type === 'image' && onOpenColorStudio && (
+                  <button
+                    onClick={onOpenColorStudio}
+                    className="flex items-center gap-2 bg-gray-900 hover:bg-gray-800 text-white px-4 py-2 rounded-full shadow-lg font-semibold text-sm transition-all hover:scale-105 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                    Color & Camera Raw
+                  </button>
+                )}
+                {image.type === 'image' && onOrderPrint && (
+                  <button
+                    onClick={onOrderPrint}
+                    className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-full shadow-lg font-semibold text-sm transition-all hover:scale-105 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Order Print
+                  </button>
+                )}
                 {image.type === 'image' && onUpscale && (
                   <button
                     onClick={onUpscale}
-                    className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105"
+                    className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105 cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4 text-emerald-250 animate-pulse" />
                     AI Upscale (Gigapixel)
@@ -574,7 +622,7 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
                 {image.type === 'image' && onAnimate && (
                   <button
                     onClick={onAnimate}
-                    className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105"
+                    className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105 cursor-pointer"
                   >
                     <Play className="w-4 h-4" />
                     Animate
@@ -582,7 +630,7 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
                 )}
                 <button
                   onClick={handleDownload}
-                  className="flex items-center gap-2 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm hover:bg-white dark:hover:bg-gray-800 text-gray-900 dark:text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105"
+                  className="flex items-center gap-2 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm hover:bg-white dark:hover:bg-gray-800 text-gray-900 dark:text-white px-4 py-2 rounded-full shadow-lg font-medium text-sm transition-all hover:scale-105 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   Download
@@ -660,5 +708,110 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
         </AnimatePresence>
       </div>
     </div>
-  );
+
+    {/* Right side: Magic Refiner Card */}
+    {image && !isGenerating && (
+      <div className="w-full xl:w-96 flex flex-col gap-4 bg-white dark:bg-gray-800/80 p-5 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xl overflow-y-auto shrink-0 animate-in slide-in-from-right duration-300">
+        <div className="flex items-center gap-2 pb-3 border-b border-gray-100 dark:border-gray-700">
+          <div className="p-2 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 rounded-lg">
+            <Wand2 className="w-5 h-5 animate-pulse" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white leading-tight">Magic Design Refiner</h3>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400">Refine & modify image details</p>
+          </div>
+        </div>
+
+        <div className="space-y-3.5">
+          <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed font-medium">
+            If the outfit drape, print, jewellery, or background needs adjustments, select a quick correction below or describe your desired changes:
+          </p>
+
+          {/* Quick-Fix Chips */}
+          <div className="space-y-2">
+            <label className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Quick Corrections</label>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRefineText("Make the model wear a fully draped elegant saree from head-to-toe with neat pleats and long flowy pallu, no cropping.")}
+                className="text-xs px-2.5 py-1.5 rounded-full border border-indigo-100 dark:border-indigo-950 bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer text-left font-medium"
+              >
+                👗 Complete Saree Drape
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefineText("Adorn the model with premium traditional gold Kundan pearl multi-layered necklace, matching statement earrings, and gold bangles.")}
+                className="text-xs px-2.5 py-1.5 rounded-full border border-amber-100 dark:border-amber-950 bg-amber-50/50 dark:bg-amber-950/20 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 transition-colors cursor-pointer text-left font-medium"
+              >
+                ✨ Add Kundan Jewelry
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefineText("Make the background a luxury tropical resort pathway next to a crystal-clear turquoise swimming pool, sunny daytime.")}
+                className="text-xs px-2.5 py-1.5 rounded-full border border-teal-100 dark:border-teal-950 bg-teal-50/50 dark:bg-teal-950/20 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/50 transition-colors cursor-pointer text-left font-medium"
+              >
+                🏊 Luxury Pool Background
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefineText("Ensure the model has a beautiful, highly symmetrical face, glowing skin tone, and a pleasant professional warm smile.")}
+                className="text-xs px-2.5 py-1.5 rounded-full border border-purple-100 dark:border-purple-950 bg-purple-50/50 dark:bg-purple-950/20 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-950/50 transition-colors cursor-pointer text-left font-medium"
+              >
+                👩 Perfect Symmetrical Face
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefineText("Enhance color richness, fine stitch details, contrasts, and professional catalog studio lighting.")}
+                className="text-xs px-2.5 py-1.5 rounded-full border border-pink-100 dark:border-pink-950 bg-pink-50/50 dark:bg-pink-950/20 text-pink-700 dark:text-pink-300 hover:bg-pink-100 dark:hover:bg-pink-950/50 transition-colors cursor-pointer text-left font-medium"
+              >
+                ⚡ Enhance Lighting & Contrast
+              </button>
+            </div>
+          </div>
+
+          {/* Prompt input */}
+          <div className="space-y-1.5 pt-1.5">
+            <div className="flex justify-between items-center">
+              <label className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Describe Custom Change</label>
+              {refineText && (
+                <button 
+                  onClick={() => setRefineText('')}
+                  className="text-[10px] text-red-500 hover:text-red-600 flex items-center gap-1 font-semibold"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              )}
+            </div>
+            <textarea
+              value={refineText}
+              onChange={(e) => setRefineText(e.target.value)}
+              placeholder="e.g. Change hair to wavy, add gold bangles, make background a luxury showroom..."
+              className="w-full h-24 p-3 text-xs bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none resize-none dark:text-white transition-colors"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleApplyRefine(refineText)}
+            disabled={!refineText.trim() || isApplyingRefinement}
+            className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold py-3 px-4 rounded-xl text-xs transition-all shadow-lg shadow-indigo-600/15 active:scale-[0.98] cursor-pointer"
+          >
+            {isApplyingRefinement ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                Applying Changes...
+              </>
+            ) : (
+              <>
+                <Wand2 className="w-4 h-4" />
+                Apply Correction & Regenerate
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    )}
+  </div>
+);
 }
