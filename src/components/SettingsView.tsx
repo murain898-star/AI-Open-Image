@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FileText, Shield, HelpCircle, Palette, Monitor, Moon, Sun, Key } from 'lucide-react';
+import { FileText, Shield, HelpCircle, Palette, Monitor, Moon, Sun, Key, BookOpen, AlertCircle, ExternalLink } from 'lucide-react';
 import { ThemeMode } from '../App';
 import { GeminiKeyManager } from './GeminiKeyManager';
 
@@ -26,6 +26,12 @@ export function SettingsView({ theme, setTheme, apiKey, onKeyUpdated }: Settings
                 className={`w-full flex items-center gap-3 px-4 py-4 text-left text-sm font-medium transition-colors ${activeTab === 'gemini-key' ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-l-4 border-indigo-600' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 border-l-4 border-transparent'}`}
               >
                 <Key className="w-5 h-5 text-indigo-600 dark:text-indigo-400" /> Gemini API Key
+              </button>
+              <button
+                onClick={() => setActiveTab('guide')}
+                className={`w-full flex items-center gap-3 px-4 py-4 text-left text-sm font-medium transition-colors ${activeTab === 'guide' ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-l-4 border-indigo-600' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 border-l-4 border-transparent'}`}
+              >
+                <BookOpen className="w-5 h-5 text-amber-600 dark:text-amber-400" /> Setup &amp; Billing Guide
               </button>
               <button
                 onClick={() => setActiveTab('appearance')}
@@ -61,6 +67,92 @@ export function SettingsView({ theme, setTheme, apiKey, onKeyUpdated }: Settings
                   currentKey={apiKey} 
                   onKeyUpdated={onKeyUpdated || (() => {})} 
                 />
+              </div>
+            )}
+
+            {activeTab === 'guide' && (
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white">API Key &amp; Billing Setup Guide</h2>
+                  <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
+                    Is app ko sahi tarah chalane ke liye apni Gemini API key aur Google Cloud Billing kaise setup karein.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-sm text-amber-900 dark:text-amber-200 flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div>
+                    <p className="font-bold">Important: Billing ke bina Image ya Video generate nahi hoga</p>
+                    <p className="mt-1 text-xs leading-relaxed">
+                      Ye app <strong>100% aapki apni Google Gemini API Key</strong> se chalta hai. Google AI Studio ke free tier par sirf text/analysis chalta hai — direct <strong>1K / 2K / 4K / 8K Image</strong>, <strong>AI Upscale</strong>, aur <strong>720p / 1080p / 4K Video</strong> generate karne ke liye aapke usi API key project par <strong>Billing (Pay-as-you-go)</strong> ON hona zaroori hai.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  {[
+                    {
+                      step: '1',
+                      title: 'Google AI Studio se apni API Key banayein',
+                      body: 'Google AI Studio (aistudio.google.com/apikey) open karein, apne Gmail account se login karein, aur "Create API Key" par click karke nayi key copy karein. Apni API key kisi ko share na karein.'
+                    },
+                    {
+                      step: '2',
+                      title: 'App ke Gemini API Key tab me key save karein',
+                      body: 'Settings → Gemini API Key me "Step 1: Free API Key Setup" box me apni key (AIza...) paste karein aur "Save & Connect Key" par click karein.'
+                    },
+                    {
+                      step: '3',
+                      title: 'Usi API Key project par Billing enable karein',
+                      body: 'Key save hone ke baad "Step 2: Link Google Cloud Billing" khul jayega. "Open My API Key Billing" par click karein, aur apni key ke saamne "Set up billing" click karke payment/billing link karein.'
+                    },
+                    {
+                      step: '4',
+                      title: 'Verify Billing dabayein aur generate karein',
+                      body: 'Billing link karne ke baad app me "Verify Billing" par click karein. "Billing Active" dikhte hi Create, Studio Creator, Upscale Studio, aur Video features puri tarah kaam karenge.'
+                    }
+                  ].map((item) => (
+                    <div key={item.step} className="flex gap-3.5 p-4 rounded-2xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700">
+                      <span className="w-7 h-7 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        {item.step}
+                      </span>
+                      <div>
+                        <h3 className="text-sm font-bold text-gray-900 dark:text-white">{item.title}</h3>
+                        <p className="text-xs text-gray-600 dark:text-gray-300 mt-1 leading-relaxed">{item.body}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('gemini-key')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    <Key className="w-4 h-4" />
+                    API Key Setup Kholen
+                  </button>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold"
+                  >
+                    <span>Open Google AI Studio</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                <div className="pt-4 border-t border-gray-200 dark:border-gray-700 space-y-2">
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">Common Errors aur unka Fix</h3>
+                  <ul className="list-disc pl-5 text-xs text-gray-600 dark:text-gray-300 space-y-1.5 leading-relaxed">
+                    <li><strong>Quota / 429 / Billing Disabled:</strong> Is key par Google Cloud billing on nahi hai. "Open My API Key Billing" se billing chalu karein.</li>
+                    <li><strong>Leaked Key / 403 Permission Denied:</strong> Key public hone par Google use block kar deta hai. AI Studio se nayi key banakar save karein.</li>
+                    <li><strong>Invalid API Key / 401:</strong> Poori key sahi se copy karke paste karein.</li>
+                    <li><strong>8K Error:</strong> Agar 8K generate ya upscale fail ho to 4K select karein (8K upscale ke liye source photo ≥ 2K honi chahiye).</li>
+                  </ul>
+                </div>
               </div>
             )}
 
@@ -107,8 +199,8 @@ export function SettingsView({ theme, setTheme, apiKey, onKeyUpdated }: Settings
                   <p>Welcome to AI Open Image. By using our service, you agree to these terms.</p>
                   <h3 className="text-lg font-semibold text-gray-900 dark:text-white mt-6">1. Usage Rights</h3>
                   <p>You retain all rights to the original images you upload. Images and videos generated using the Free plan are for personal use only. Commercial rights are granted only to Studio Pro and Agency plan subscribers.</p>
-                  <h3 className="text-lg font-semibold text-gray-900 dark:text-white mt-6">2. Credits and Billing</h3>
-                  <p>Credits are deducted upon successful generation. Video generation costs 1 credit per second of video length. Image generation costs 2 credits for premium 4K quality (which automatically includes multi-step upscaling up to 8K for maximum sharpness!). Subscriptions are billed monthly. Unused credits may roll over depending on your specific plan terms.</p>
+                  <h3 className="text-lg font-semibold text-gray-900 dark:text-white mt-6">2. Your Own API Key &amp; Google Billing</h3>
+                  <p>All AI image generation (direct native 1K, 2K, 4K, and 8K), AI upscaling, and video generation run using your own Google Gemini API key. Google Cloud Billing (Pay-as-you-go) must be active on your API key project for image and video generation to work.</p>
                   <h3 className="text-lg font-semibold text-gray-900 dark:text-white mt-6">3. Content Guidelines</h3>
                   <p>You agree not to upload or generate inappropriate, offensive, or illegal content in both images and videos. We reserve the right to suspend accounts violating these guidelines.</p>
                 </div>
@@ -135,8 +227,8 @@ export function SettingsView({ theme, setTheme, apiKey, onKeyUpdated }: Settings
                 <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">Frequently Asked Questions</h2>
                 <div className="space-y-6">
                   <div>
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">How do credits work?</h3>
-                    <p className="text-gray-600 dark:text-gray-300 mt-1">Image generation costs 2 credits for premium 4K quality (which automatically upscales up to 8K for maximum details). Generating a video costs 1 credit per second of video length.</p>
+                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">How does API billing work?</h3>
+                    <p className="text-gray-600 dark:text-gray-300 mt-1">This app uses your own Google Gemini API key. You pay Google directly on your Google Cloud Billing account only for the images, upscales, or videos you generate. Enable billing on your API key project before generating media.</p>
                   </div>
                   <div>
                     <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Can I use the generated images and videos commercially?</h3>

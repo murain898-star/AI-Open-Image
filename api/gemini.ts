@@ -11,15 +11,16 @@ export default async function handler(req: any, res: any) {
     const serverKey =
       clientHeaderKey && clientHeaderKey.trim() !== "PROXY"
         ? clientHeaderKey.trim()
-        : process.env.GEMINI_API_KEY ||
-          process.env.VITE_GEMINI_API_KEY ||
-          process.env.API_KEY ||
-          "";
+        : "";
 
     if (!serverKey || serverKey.length < 15) {
       return res
         .status(401)
-        .json({ error: "Gemini API key required.", code: "API_KEY_REQUIRED" });
+        .json({
+          error:
+            "Gemini API key required. Please add your own Gemini API key in API Key Setup before using AI features.",
+          code: "API_KEY_REQUIRED",
+        });
     }
 
     const headers = new Headers();

@@ -12,7 +12,8 @@ import {
   CreditCard,
   ChevronDown,
   ChevronUp,
-  Check
+  Check,
+  BookOpen
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
@@ -73,6 +74,7 @@ export function GeminiKeyManager({
       return false;
     }
   });
+  const [showSetupGuide, setShowSetupGuide] = useState<boolean>(!isModal);
 
   useEffect(() => {
     // If no key in props, check localStorage and user profile
@@ -246,7 +248,7 @@ export function GeminiKeyManager({
           <div>
             <h2 className="text-lg font-bold">Gemini API Key & Billing Setup</h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Configure your Gemini API key and link billing for Imagen 3 high-resolution generation
+              Aapki apni Gemini API key se hi 1K/2K/4K/8K image, upscale, aur video generate honge
             </p>
           </div>
         </div>
@@ -457,6 +459,92 @@ export function GeminiKeyManager({
                 )}
                 <span>Verify Billing</span>
               </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Complete API Key & Billing Setup Guide */}
+      <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-700">
+        <button
+          type="button"
+          onClick={() => setShowSetupGuide((prev) => !prev)}
+          className="w-full flex items-center justify-between text-left py-1.5 px-2 -mx-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/60 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider">
+                Setup & Billing Guide (Zaroor Padhein)
+              </h3>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                API key me billing kyun zaroori hai aur sahi setup kaise karein
+              </p>
+            </div>
+          </div>
+          {showSetupGuide ? (
+            <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />
+          )}
+        </button>
+
+        {showSetupGuide && (
+          <div className="mt-3 p-4 rounded-2xl bg-gray-50 dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 space-y-3.5 text-xs text-gray-700 dark:text-gray-300 leading-relaxed">
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200">
+              <p className="font-bold flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                Zaroori Jaankari: Billing Hona Zaroori Hai
+              </p>
+              <p className="mt-1 text-[11px]">
+                Is app me saari <strong>Images (1K / 2K / 4K / 8K)</strong>, <strong>AI Upscale</strong>, aur <strong>Videos (720p / 1080p / 4K)</strong> sirf <strong>aapki apni Google Gemini API Key</strong> se hi generate hoti hain. <strong>Bina Google Cloud Billing (Pay-as-you-go) enable kiye image ya video generate nahi hoga</strong> (free tier par sirf text/prompt analysis chalta hai).
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="font-bold text-gray-900 dark:text-white text-[11px] uppercase tracking-wider">
+                Proper Setup Instructions (4 Aasaan Steps)
+              </p>
+
+              <div className="flex gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">1</span>
+                <p className="text-[11px]">
+                  <strong>Apni API Key Banayein:</strong> Upar diye <em>Google AI Studio</em> button par click karein, apne Gmail account se sign in karein, aur <strong>"Create API Key"</strong> par click karke nayi key (`AIza...`) copy karein.
+                </p>
+              </div>
+
+              <div className="flex gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">2</span>
+                <p className="text-[11px]">
+                  <strong>App me Save &amp; Verify Karein:</strong> Copy ki hui key ko upar <strong>Step 1: Free API Key Setup</strong> box me paste karein aur <strong>"Save &amp; Connect Key"</strong> dabayein.
+                </p>
+              </div>
+
+              <div className="flex gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">3</span>
+                <p className="text-[11px]">
+                  <strong>Usi API Key par Billing On Karein:</strong> Key save hone ke baad <strong>Step 2: Link Google Cloud Billing</strong> khul jayega. Wahan <strong>"Open My API Key Billing"</strong> link par click karein, aur apni key ke saamne <strong>"Set up billing"</strong> par click karke payment method / billing account link karein.
+                </p>
+              </div>
+
+              <div className="flex gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">4</span>
+                <p className="text-[11px]">
+                  <strong>Billing Confirm Karke Use Karein:</strong> Billing link hone ke baad app me wapas aakar <strong>"Verify Billing"</strong> button dabayein. <em>"Billing Active"</em> dikhte hi aap Create, Studio Creator, Upscale Studio, aur Video features use kar sakte hain.
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-2.5 border-t border-gray-200 dark:border-gray-700 space-y-1.5 text-[11px]">
+              <p className="font-bold text-gray-900 dark:text-white">Common Errors &amp; Solution:</p>
+              <ul className="list-disc pl-4 space-y-1 text-gray-600 dark:text-gray-400">
+                <li><strong>Quota / 429 / Billing Disabled:</strong> Aapki API key ke project me billing active nahi hai — Step 2 link se billing on karein.</li>
+                <li><strong>Key Reported as Leaked (403):</strong> Purani key Google ne block kar di hai — AI Studio se bilkul nayi key banakar save karein. Apni key kisi ke saath share ya screenshot me public na karein.</li>
+                <li><strong>Invalid Key (401):</strong> Poori key sahi se copy karke dubara paste karein (`AIza` se shuru hoti hai).</li>
+                <li><strong>8K Error:</strong> Agar 8K generate ya upscale na ho, to pehle 4K select karke try karein (8K upscale ke liye source image ≥ 2K honi chahiye).</li>
+              </ul>
             </div>
           </div>
         )}
