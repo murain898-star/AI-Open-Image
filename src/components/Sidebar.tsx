@@ -204,7 +204,7 @@ export function Sidebar({
               Image
             </button>
             <button
-              onClick={() => { updateState('outputFormat', 'video'); updateState('imageModel', 'veo-fast'); }}
+              onClick={() => { updateState('outputFormat', 'video'); updateState('imageModel', 'veo-fast'); updateState('creationType', 'Photo'); }}
               className={`py-2 px-3 text-sm font-medium rounded-lg transition-colors ${
                 state.outputFormat === 'video'
                   ? 'bg-indigo-600 text-white shadow-sm'
@@ -218,14 +218,20 @@ export function Sidebar({
           {state.outputFormat === 'image' ? (
             <div className="space-y-4 pt-2 animate-in fade-in">
               <div>
-                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Image Quality</label>
+                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Image Quality (Direct Native)</label>
                 <select
-                  value={state.quality}
+                  value={['1K', '2K', '4K', '8K'].includes(state.quality) ? state.quality : '4K'}
                   onChange={e => updateState('quality', e.target.value as ImageQuality)}
                   className="w-full text-sm border border-gray-200 dark:border-gray-700 rounded-lg p-2 bg-white dark:bg-gray-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-colors"
                 >
-                  <option value="4K">4K Quality</option>
+                  <option value="1K">1K Quality (Standard)</option>
+                  <option value="2K">2K Quality (HD)</option>
+                  <option value="4K">4K Quality (Ultra HD)</option>
+                  <option value="8K">8K Quality (Master Print)</option>
                 </select>
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                  Image seedha selected native resolution me generate hogi (bina upscaling ke).
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -284,22 +290,24 @@ export function Sidebar({
               <div>
                 <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Video Resolution</label>
                 <select
-                  value={state.videoResolution}
+                  value={state.videoResolution === '4K Ultra Master' ? '4k' : (['360p', '720p', '1080p', '4k'].includes(state.videoResolution) ? state.videoResolution : '1080p')}
                   onChange={e => updateState('videoResolution', e.target.value as VideoResolution)}
                   className="w-full text-sm border border-gray-200 dark:border-gray-700 rounded-lg p-2 bg-white dark:bg-gray-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-colors"
                 >
-                  <option value="720p">720p</option>
+                  <option value="720p">720p HD</option>
+                  <option value="1080p">1080p Full HD</option>
+                  <option value="4k">4K Ultra HD</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Duration (Seconds)</label>
+                <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Duration (Seconds: 3–15s)</label>
                 <input
                   type="number"
-                  min="1"
-                  max="60"
-                  value={state.videoDuration}
-                  onChange={e => updateState('videoDuration', parseInt(e.target.value) || 1)}
+                  min="3"
+                  max="15"
+                  value={Math.max(3, Math.min(15, state.videoDuration || 5))}
+                  onChange={e => updateState('videoDuration', Math.max(3, Math.min(15, parseInt(e.target.value) || 5)))}
                   className="w-full text-sm border border-gray-200 dark:border-gray-700 rounded-lg p-2 bg-white dark:bg-gray-800 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
                 />
               </div>
@@ -491,49 +499,61 @@ export function Sidebar({
 
           <div>
             <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Creation Type</label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['Photo', 'Poster', 'Catalogue'] as CreationType[]).map(type => (
+            {state.outputFormat === 'video' ? (
+              <div className="grid grid-cols-1 gap-2">
                 <button
-                  key={type}
-                  onClick={() => {
-                    updateState('creationType', type);
-                    if (type === 'Catalogue' && (!state.catalogueModels || state.catalogueModels.length === 0)) {
-                      const pages = state.cataloguePages || 12;
-                      const initialModels = [];
-                      for (let i = 0; i < pages; i++) {
-                        initialModels.push({
-                          id: i + 1,
-                          outfitImage: null, dressTopImage: null, dressBottomImage: null, dressDupattaImage: null, sareeImage: null, blouseImage: null, garmentType: 'Auto'
-                        });
-                      }
-                      updateState('catalogueModels', initialModels);
-                    }
-                    if (type === 'Poster' && (!state.posterModels || state.posterModels.length === 0)) {
-                      const pages = state.posterPages || 1;
-                      const totalModels = pages === 1 ? 1 : 1 + (state.posterMainPageModels || 6);
-                      const initialModels = [];
-                      for (let i = 0; i < totalModels; i++) {
-                        initialModels.push({
-                          id: i + 1,
-                          outfitImage: null, dressTopImage: null, dressBottomImage: null, dressDupattaImage: null, sareeImage: null, blouseImage: null, garmentType: 'Auto'
-                        });
-                      }
-                      updateState('posterModels', initialModels);
-                    }
-                  }}
-                  className={`py-2 px-2 text-xs font-medium rounded-lg transition-colors ${
-                    state.creationType === type
-                      ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
-                      : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
-                  }`}
+                  type="button"
+                  disabled
+                  className="py-2 px-3 text-xs font-medium rounded-lg bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 cursor-default"
                 >
-                  {type}
+                  Video
                 </button>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2">
+                {(['Photo', 'Poster', 'Catalogue'] as CreationType[]).map(type => (
+                  <button
+                    key={type}
+                    onClick={() => {
+                      updateState('creationType', type);
+                      if (type === 'Catalogue' && (!state.catalogueModels || state.catalogueModels.length === 0)) {
+                        const pages = state.cataloguePages || 12;
+                        const initialModels = [];
+                        for (let i = 0; i < pages; i++) {
+                          initialModels.push({
+                            id: i + 1,
+                            outfitImage: null, dressTopImage: null, dressBottomImage: null, dressDupattaImage: null, sareeImage: null, blouseImage: null, garmentType: 'Auto'
+                          });
+                        }
+                        updateState('catalogueModels', initialModels);
+                      }
+                      if (type === 'Poster' && (!state.posterModels || state.posterModels.length === 0)) {
+                        const pages = state.posterPages || 1;
+                        const totalModels = pages === 1 ? 1 : 1 + (state.posterMainPageModels || 6);
+                        const initialModels = [];
+                        for (let i = 0; i < totalModels; i++) {
+                          initialModels.push({
+                            id: i + 1,
+                            outfitImage: null, dressTopImage: null, dressBottomImage: null, dressDupattaImage: null, sareeImage: null, blouseImage: null, garmentType: 'Auto'
+                          });
+                        }
+                        updateState('posterModels', initialModels);
+                      }
+                    }}
+                    className={`py-2 px-2 text-xs font-medium rounded-lg transition-colors ${
+                      state.creationType === type
+                        ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
+                        : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    {type}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           
-          {state.creationType === 'Poster' && (
+          {state.outputFormat !== 'video' && state.creationType === 'Poster' && (
             <div className="space-y-4">
               <div>
                 <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Poster Pages (Charge multiplier)</label>
@@ -590,7 +610,7 @@ export function Sidebar({
             </div>
           )}
 
-          {state.creationType === 'Catalogue' && (
+          {state.outputFormat !== 'video' && state.creationType === 'Catalogue' && (
             <div>
               <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Catalogue Pages (Total Pages)</label>
               <select
@@ -641,7 +661,7 @@ export function Sidebar({
             </select>
           </div>
 
-          {state.creationType === 'Catalogue' ? (
+          {state.outputFormat !== 'video' && state.creationType === 'Catalogue' ? (
             <div className="space-y-6">
               {state.catalogueModels.map((model, index) => {
                 let pageName = '';
@@ -713,7 +733,7 @@ export function Sidebar({
                 );
               })}
             </div>
-          ) : state.creationType === 'Poster' && state.posterPages === 2 ? (
+          ) : state.outputFormat !== 'video' && state.creationType === 'Poster' && state.posterPages === 2 ? (
             <div className="space-y-6">
               {state.posterModels.map((model, index) => {
                 const pageName = index === 0 

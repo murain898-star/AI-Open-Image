@@ -145,12 +145,15 @@ export default async function handler(req: any, res: any) {
 
     const {
       prompt,
+      userPrompt = "",
       parts = [],
       aspectRatio = "3:4",
+      imageSize,
+      quality,
       gender = "Female",
-      garmentType = "Saree",
+      garmentType = "Auto",
       pose = "Standing",
-      background = "Outdoor",
+      background = "Studio",
       studioMode = "fashion",
       productCategory = "Auto",
       shotStyle = "Commercial Studio",
@@ -171,284 +174,195 @@ export default async function handler(req: any, res: any) {
       });
     }
 
+    const rawSize = String(imageSize || quality || "4K").trim().toUpperCase();
+    let requestedSize: "1K" | "2K" | "4K" | "8K" = "4K";
+    if (rawSize === "8K" || rawSize.includes("GIGAPIXEL") || rawSize.includes("PRINT")) {
+      requestedSize = "8K";
+    } else if (rawSize === "4K" || rawSize === "ULTRA") {
+      requestedSize = "4K";
+    } else if (rawSize === "2K" || rawSize === "HD" || rawSize === "FHD") {
+      requestedSize = "2K";
+    } else if (rawSize === "1K" || rawSize === "STANDARD" || rawSize.includes("LOW")) {
+      requestedSize = "1K";
+    }
+
+    const validRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+    const supportedRatio = validRatios.includes(aspectRatio) ? aspectRatio : "3:4";
     const normalizedMode =
       studioMode === "product" || studioMode === "custom" ? studioMode : "fashion";
-
-    let analyzedPrompt = "";
-    let analyzedGarmentDetails = "";
-    let analyzedModelDetails = "";
-    let analyzedBgDetails = "";
-    let analyzedSubjectDetails = "";
-    let generatedImageBase64 = "";
-    let engineUsed = "";
-    let geminiLastError: any = null;
-
     const imageParts = (parts || []).filter(
       (p: any) => p && p.inlineData && p.inlineData.data
     );
 
-    const ai = new GoogleGenAI({
+    const aiBeta = new GoogleGenAI({
       apiKey: serverApiKey,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      apiVersion: "v1beta",
+      httpOptions: {
+        timeout: 300_000,
+        headers: { "User-Agent": "aistudio-build" },
+      },
     });
 
-    const visionModels = [
-      "gemini-2.5-flash",
-      "gemini-4-hydrogen",
-      "gemini-3.6-flash",
-      "gemini-flash-latest",
-    ];
-
+    const promptLines: string[] = [];
     if (imageParts.length > 0) {
-      for (const vModel of visionModels) {
-        try {
-          const visionInstruction =
-            normalizedMode === "fashion"
-              ? `You are an expert haute-couture fashion catalog director. Analyze the provided photos:
-1. Examine the garment photo: Capture exact base color, fabric texture, motifs, border width/design, and blouse color.
-2. Examine the model reference face (if provided): Ethnicity, facial structure, smile, hair, jewelry.
-3. Examine the background reference (if provided): Setting and lighting.
-Respond concisely with:
-GARMENT: <details>
-MODEL: <details>
-BACKGROUND: <details>`
-              : `You are an expert commercial photography director. Analyze every uploaded reference photo carefully:
-1. Identify the main product, object, person, or primary subject: exact shape, material, texture, colors, branding text, and proportions.
-2. Secondary person/hand/style reference if shown.
-3. Background/environment reference if shown.
-Respond concisely with:
-SUBJECT: <details>
-MODEL: <details or "none">
-BACKGROUND: <details or "none">`;
+      promptLines.push(
+        normalizedMode === "fashion"
+          ? `STRICT REFERENCE MATCHING: Recreate the exact garment/outfit shown in the uploaded photo(s) faithfully — preserve the EXACT color shade, fabric weave and texture, print/embroidery motifs, zari/work density, border width and design, neckline, sleeves, bottom wear, dupatta, and any uploaded model face or background scene. Do NOT substitute with a different outfit or color.`
+          : `STRICT PRODUCT/SUBJECT MATCHING: Preserve the exact uploaded product/subject shape, proportions, colors, material finish, logo, label text, and details faithfully. Follow the uploaded background/secondary references cleanly.`
+      );
+    }
+    if (String(prompt || "").trim()) {
+      promptLines.push(String(prompt).trim());
+    } else if (normalizedMode === "fashion") {
+      const gLabel =
+        garmentType && garmentType !== "Auto"
+          ? garmentType
+          : imageParts.length > 0
+            ? "exact garment from uploaded photo"
+            : "fashion outfit";
+      promptLines.push(
+        `Photorealistic ${String(gender).toLowerCase()} fashion model wearing ${gLabel}, pose: ${pose}, background: ${background}.`
+      );
+    } else {
+      const cat =
+        productCategory && productCategory !== "Auto" ? `${productCategory} ` : "";
+      promptLines.push(
+        `Photorealistic commercial ${cat}studio photograph. Style: ${shotStyle}. Lighting: ${lighting}.`
+      );
+    }
+    if (String(userPrompt || "").trim() && !String(prompt || "").includes(String(userPrompt).trim())) {
+      promptLines.push(`User Exact Requirements: ${String(userPrompt).trim()}`);
+    }
+    promptLines.push(
+      `Render as an authentic high-resolution DSLR photograph with natural skin texture, crisp fabric/surface details, realistic lighting and shadows, and zero illustration, cartoon, or 3D render artifacts.`
+    );
+    const finalStudioPrompt = promptLines.join("\n");
 
-          const visionRes = await ai.models.generateContent({
-            model: vModel,
-            contents: {
-              parts: [...imageParts, { text: visionInstruction }],
-            },
-          });
+    const interactionInput: any[] = [];
+    for (const p of parts || []) {
+      if (p?.inlineData?.data) {
+        interactionInput.push({
+          type: "image",
+          mime_type: p.inlineData.mimeType || "image/jpeg",
+          data: p.inlineData.data,
+        });
+      } else if (typeof p?.text === "string" && p.text.trim()) {
+        interactionInput.push({ type: "text", text: p.text.trim() });
+      }
+    }
+    interactionInput.push({ type: "text", text: finalStudioPrompt });
 
-          const visionText = visionRes.text || "";
-          const sMatch = visionText.match(/SUBJECT:\s*([^\n\r]+)/i);
-          if (sMatch) analyzedSubjectDetails = sMatch[1].trim();
-          const gMatch = visionText.match(/GARMENT:\s*([^\n\r]+)/i);
-          if (gMatch) analyzedGarmentDetails = gMatch[1].trim();
-          const mMatch = visionText.match(/MODEL:\s*([^\n\r]+)/i);
-          if (mMatch && mMatch[1].trim().toLowerCase() !== "none")
-            analyzedModelDetails = mMatch[1].trim();
-          const bMatch = visionText.match(/BACKGROUND:\s*([^\n\r]+)/i);
-          if (bMatch && bMatch[1].trim().toLowerCase() !== "none")
-            analyzedBgDetails = bMatch[1].trim();
-          analyzedPrompt = visionText;
-          break;
-        } catch (visionErr: any) {
-          const vMsg = visionErr?.message || "";
-          if (
-            vMsg.includes("API_KEY_INVALID") ||
-            vMsg.includes("API key not valid") ||
-            vMsg.includes("reported as leaked") ||
-            vMsg.includes("PERMISSION_DENIED")
-          ) {
-            geminiLastError = visionErr;
-            break;
+    const extractImageFromInteraction = (interaction: any): string => {
+      if (interaction?.output_image?.data) {
+        return `data:${interaction.output_image.mime_type || "image/png"};base64,${interaction.output_image.data}`;
+      }
+      for (const step of interaction?.steps ?? []) {
+        if (step?.type === "model_output") {
+          for (const block of step?.content ?? []) {
+            if (block?.type === "image" && block?.data) {
+              return `data:${block.mime_type || "image/png"};base64,${block.data}`;
+            }
           }
         }
       }
-    }
+      return "";
+    };
 
-    if (geminiLastError) {
-      const rawErrMsg = geminiLastError?.message || "";
-      if (rawErrMsg.includes("reported as leaked")) {
-        return res.status(403).json({
-          error:
-            "Ye Gemini API key Google ne block kar di hai kyunki ye key leak ho chuki thi. Kripya Google AI Studio se nayi API key banakar save karein.",
-        });
-      }
-      if (
-        rawErrMsg.includes("API_KEY_INVALID") ||
-        rawErrMsg.includes("API key not valid")
-      ) {
-        return res.status(401).json({
-          error:
-            "Aapki Gemini API key invalid ya expire ho chuki hai. Kripya API Key Setup me sahi key dalein.",
-        });
-      }
-      if (rawErrMsg.includes("PERMISSION_DENIED")) {
-        return res.status(403).json({
-          error:
-            "Is Gemini API key par permission denied hai. Kripya Google AI Studio se ek fresh key banakar save karein.",
-        });
-      }
-    }
+    const isFatalKeyErr = (msg: string) =>
+      msg.includes("API_KEY_INVALID") ||
+      msg.includes("API key not valid") ||
+      msg.includes("reported as leaked") ||
+      msg.includes("PERMISSION_DENIED") ||
+      msg.includes("BILLING_DISABLED") ||
+      msg.includes("billed users");
 
-    const supportedRatio = ["1:1", "3:4", "4:3", "9:16", "16:9"].includes(
-      aspectRatio
-    )
-      ? aspectRatio
-      : "3:4";
+    let generatedImageBase64 = "";
+    let engineUsed = "";
+    let geminiLastError: any = null;
 
-    let finalStudioPrompt = "";
-    if (normalizedMode === "fashion") {
-      const garmentDescription =
-        analyzedGarmentDetails ||
-        (garmentType && garmentType !== "Auto"
-          ? `${garmentType} outfit`
-          : "traditional Indian designer outfit with intricate motifs");
-      const modelDescription =
-        analyzedModelDetails ||
-        (gender === "Male"
-          ? "handsome Indian man with groomed hair and warm confident smile"
-          : "stunning Indian woman, wavy dark hair, warm radiant smile, wearing traditional kundan jewelry");
-      const backgroundDescription =
-        analyzedBgDetails ||
-        `${background} luxury setting with warm natural lighting`;
+    const interactionsModels =
+      requestedSize === "8K"
+        ? ["gemini-nano-banana-3"]
+        : requestedSize === "1K"
+          ? ["gemini-nano-banana-3", "gemini-3-pro-image", "gemini-3.1-flash-lite-image"]
+          : ["gemini-nano-banana-3", "gemini-3-pro-image"];
 
-      finalStudioPrompt = `RAW photo, ultra-realistic, highly detailed DSLR portrait.
-Model: ${modelDescription}, standing in a natural ${String(pose).toLowerCase()} pose.
-Garment: Wearing an authentic ${garmentDescription}.
-Setting: Located at ${backgroundDescription}.
-Photography: Photorealistic 8k, natural skin pores, crisp fabric textures, no illustration, no 3D render. ${
-        prompt ? `Directives: ${prompt}` : ""
-      }`;
-    } else {
-      const cleanUserPrompt = String(prompt || "").trim();
-      const subjectPart = analyzedSubjectDetails
-        ? `Primary Uploaded Subject (preserve exact shape, material, colors, labels, and details): ${analyzedSubjectDetails}. `
-        : "";
-      const secondaryPart = analyzedModelDetails
-        ? `Secondary Subject Reference: ${analyzedModelDetails}. `
-        : "";
-      const bgPart = analyzedBgDetails
-        ? `Reference Environment & Backdrop: ${analyzedBgDetails}. `
-        : "";
-      const categoryNote =
-        productCategory && productCategory !== "Auto"
-          ? `Category: ${productCategory}. `
-          : "";
-      const styleNote = shotStyle ? `Shot Style: ${shotStyle}. ` : "";
-      const lightingNote = lighting ? `Lighting: ${lighting}. ` : "";
-
-      finalStudioPrompt = `${subjectPart}${secondaryPart}${bgPart}${categoryNote}${styleNote}${lightingNote}${
-        cleanUserPrompt ||
-        "Create a clean, ultra-photorealistic commercial studio photograph."
-      }
-Strict quality guidelines: Photorealistic commercial studio photograph, crisp true-to-life textures, natural reflections and shadows, sharp focus, 8k finish.`;
-    }
-
-    const candidateImageModels = [
-      "gemini-2.5-flash-image",
-      "gemini-3.1-flash-image-preview",
-      "gemini-3.1-flash-lite-image",
-      "gemini-3.1-flash-image",
-      "gemini-3-pro-image-preview",
-      "gemini-3-pro-image",
-      "gemini-nano-banana-3",
-    ];
-
-    const contentsParts =
-      imageParts.length > 0
-        ? [
-            ...parts.filter((p: any) => p && (p.inlineData?.data || p.text)),
-            { text: finalStudioPrompt },
-          ]
-        : [{ text: finalStudioPrompt }];
-
-    for (const imgModel of candidateImageModels) {
+    for (const m of interactionsModels) {
       try {
-        const imageConfig: Record<string, any> = {
-          aspectRatio: supportedRatio,
+        const responseFormat: Record<string, any> = {
+          type: "image",
+          aspect_ratio: supportedRatio,
         };
-        if (
-          imgModel !== "gemini-3.1-flash-lite-image" &&
-          imgModel !== "gemini-2.5-flash-image"
-        ) {
-          imageConfig.imageSize = "1K";
+        if (m !== "gemini-3.1-flash-lite-image") {
+          responseFormat.image_size = requestedSize;
         }
-        let imageGenRes: any;
+        const payload: Record<string, any> = {
+          model: m,
+          input: interactionInput,
+          response_format: responseFormat,
+          store: false,
+        };
+        if (m === "gemini-nano-banana-3") {
+          payload.generation_config = {
+            thinking_level:
+              requestedSize === "8K" || requestedSize === "4K" ? "high" : "medium",
+          };
+        }
+        const interaction = await aiBeta.interactions.create(payload as any);
+        const url = extractImageFromInteraction(interaction);
+        if (url) {
+          generatedImageBase64 = url;
+          engineUsed = `${m} (Native ${requestedSize})`;
+          break;
+        }
+      } catch (err: any) {
+        geminiLastError = err;
+        if (isFatalKeyErr(err?.message || "")) break;
+      }
+    }
+
+    if (
+      !generatedImageBase64 &&
+      requestedSize !== "8K" &&
+      !isFatalKeyErr(geminiLastError?.message || "")
+    ) {
+      const legacyModels =
+        requestedSize === "1K"
+          ? ["gemini-3-pro-image-preview", "gemini-3.1-flash-image-preview", "gemini-2.5-flash-image"]
+          : ["gemini-3-pro-image-preview", "gemini-3.1-flash-image-preview"];
+      const contentsParts =
+        imageParts.length > 0
+          ? [...parts.filter((p: any) => p && (p.inlineData?.data || p.text)), { text: finalStudioPrompt }]
+          : [{ text: finalStudioPrompt }];
+      const legacyRatio = ["1:1", "3:4", "4:3", "9:16", "16:9"].includes(supportedRatio)
+        ? supportedRatio
+        : "3:4";
+
+      for (const imgModel of legacyModels) {
         try {
-          imageGenRes = await ai.models.generateContent({
+          const imageConfig: Record<string, any> = { aspectRatio: legacyRatio };
+          if (imgModel !== "gemini-2.5-flash-image") {
+            imageConfig.imageSize = requestedSize;
+          }
+          const imageGenRes: any = await aiBeta.models.generateContent({
             model: imgModel,
             contents: { parts: contentsParts },
             config: { imageConfig },
           });
-        } catch (argErr: any) {
-          const argMsg = argErr?.message || "";
-          if (
-            argMsg.includes("INVALID_ARGUMENT") ||
-            argMsg.includes("imageSize")
-          ) {
-            imageGenRes = await ai.models.generateContent({
-              model: imgModel,
-              contents: { parts: contentsParts },
-              config: { imageConfig: { aspectRatio: supportedRatio } },
-            });
-          } else {
-            throw argErr;
-          }
-        }
-        if (imageGenRes?.candidates?.[0]?.content?.parts) {
-          for (const part of imageGenRes.candidates[0].content.parts) {
-            if (part.inlineData?.data) {
-              const mime = part.inlineData.mimeType || "image/png";
-              generatedImageBase64 = `data:${mime};base64,${part.inlineData.data}`;
-              engineUsed = `Google Gemini AI Model (${imgModel})`;
-              break;
+          if (imageGenRes?.candidates?.[0]?.content?.parts) {
+            for (const part of imageGenRes.candidates[0].content.parts) {
+              if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType || "image/png";
+                generatedImageBase64 = `data:${mime};base64,${part.inlineData.data}`;
+                engineUsed = `${imgModel} (Native ${imgModel === "gemini-2.5-flash-image" ? "1K" : requestedSize})`;
+                break;
+              }
             }
           }
-        }
-        if (generatedImageBase64) break;
-      } catch (genErr: any) {
-        geminiLastError = genErr;
-        if (
-          genErr?.message?.includes("API_KEY_INVALID") ||
-          genErr?.message?.includes("API key not valid") ||
-          genErr?.message?.includes("reported as leaked") ||
-          genErr?.message?.includes("PERMISSION_DENIED")
-        ) {
-          break;
-        }
-      }
-    }
-
-    if (!generatedImageBase64 && imageParts.length === 0) {
-      const lastMsg = geminiLastError?.message || "";
-      const isAuthFail =
-        lastMsg.includes("API_KEY_INVALID") ||
-        lastMsg.includes("API key not valid") ||
-        lastMsg.includes("reported as leaked") ||
-        lastMsg.includes("PERMISSION_DENIED");
-      if (!isAuthFail) {
-        for (const imagenModel of [
-          "imagen-4.0-generate-001",
-          "imagen-3.0-generate-002",
-        ]) {
-          try {
-            const imgRes: any = await ai.models.generateImages({
-              model: imagenModel,
-              prompt: finalStudioPrompt.slice(0, 1800),
-              config: {
-                numberOfImages: 1,
-                outputMimeType: "image/jpeg",
-                aspectRatio: supportedRatio,
-              },
-            });
-            const bytes = imgRes?.generatedImages?.[0]?.image?.imageBytes;
-            if (bytes) {
-              generatedImageBase64 = `data:image/jpeg;base64,${bytes}`;
-              engineUsed = `Google Imagen (${imagenModel})`;
-              break;
-            }
-          } catch (imagenErr: any) {
-            geminiLastError = imagenErr;
-            const im = imagenErr?.message || "";
-            if (
-              im.includes("API_KEY_INVALID") ||
-              im.includes("reported as leaked") ||
-              im.includes("PERMISSION_DENIED")
-            ) {
-              break;
-            }
-          }
+          if (generatedImageBase64) break;
+        } catch (genErr: any) {
+          geminiLastError = genErr;
+          if (isFatalKeyErr(genErr?.message || "")) break;
         }
       }
     }
@@ -470,8 +384,7 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         rawErrMsg.includes("billed users")
       ) {
         statusCode = 429;
-        userMessage =
-          "Image generation ke liye aapke Google AI Studio project par Billing (Pay-as-you-go) enable hona zaroori hai. Kripya 'Open My API Key Billing' par click karke billing link karein.";
+        userMessage = `Direct ${requestedSize} image generation ke liye aapke Google AI Studio project par Billing (Pay-as-you-go) enable hona zaroori hai.`;
       } else if (
         rawErrMsg.includes("API_KEY_INVALID") ||
         rawErrMsg.includes("API key not valid")
@@ -483,14 +396,18 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         statusCode = 403;
         userMessage =
           "Is Gemini API key par permission denied hai. Kripya API key restrictions check karein ya nayi API key banayein.";
+      } else if (requestedSize === "8K") {
+        userMessage = `Direct 8K generation aapki current API key / model tier par available nahi hua (${rawErrMsg}). Billing enable check karein ya 4K try karein.`;
       }
       return res.status(statusCode).json({ error: userMessage });
     }
 
     return res.status(200).json({
       url: generatedImageBase64,
-      engine: engineUsed || "Google Gemini AI Model",
-      analyzedPrompt: analyzedPrompt || "",
+      engine: engineUsed || `gemini-nano-banana-3 (Native ${requestedSize})`,
+      imageSize: requestedSize,
+      aspectRatio: supportedRatio,
+      analyzedPrompt: "",
     });
   } catch (err: any) {
     return res

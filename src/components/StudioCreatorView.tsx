@@ -48,7 +48,7 @@ interface StudioCreationState {
   customHeight: number;
   customUnit: 'pixels' | 'inches' | 'cm';
   customDPI: number;
-  quality: 'Standard' | 'HD' | '4K' | 'Gigapixel (8K)';
+  quality: '1K' | '2K' | '4K' | '8K';
 }
 
 const DEFAULT_STATE: StudioCreationState = {
@@ -144,7 +144,7 @@ interface StudioCreatorViewProps {
   onOrderPrint?: (imageUrl: string) => void;
 }
 
-const compressUploadedImage = (file: File, maxDimension = 896, quality = 0.80): Promise<string> => {
+const compressUploadedImage = (file: File, maxDimension = 1536, quality = 0.92): Promise<string> => {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -377,7 +377,7 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
         }
       }
 
-      setProgressMsg('Step 2/3: Creating your image with Google Gemini Studio Engine...');
+      setProgressMsg(`Step 2/3: Creating native ${form.quality} image directly with Google Gemini Studio Engine...`);
 
       const chosenAspect = form.aspectRatio === 'Custom' ? '3:4' : form.aspectRatio;
 
@@ -389,8 +389,11 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
         },
         body: JSON.stringify({
           prompt: basePrompt,
+          userPrompt: userDirectives,
           parts,
           aspectRatio: chosenAspect,
+          imageSize: form.quality,
+          quality: form.quality,
           studioMode: form.studioMode,
           productCategory: form.productCategory,
           shotStyle: form.shotStyle,
@@ -399,6 +402,7 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
           garmentType: form.garmentType,
           pose: form.pose,
           background: form.backgroundImage ? 'Uploaded Reference' : form.lighting,
+          strictFidelity: true,
           customApiKey: savedKey
         })
       });
@@ -474,22 +478,6 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
         } else {
           targetWidth = Math.round(form.customWidth);
           targetHeight = Math.round(form.customHeight);
-        }
-      } else {
-        if (form.quality === '4K') {
-          const maxDim = Math.max(targetWidth, targetHeight);
-          if (maxDim < 3840) {
-            const scale = 3840 / maxDim;
-            targetWidth = Math.round(targetWidth * scale);
-            targetHeight = Math.round(targetHeight * scale);
-          }
-        } else if (form.quality === 'Gigapixel (8K)') {
-          const maxDim = Math.max(targetWidth, targetHeight);
-          if (maxDim < 7680) {
-            const scale = 7680 / maxDim;
-            targetWidth = Math.round(targetWidth * scale);
-            targetHeight = Math.round(targetHeight * scale);
-          }
         }
       }
 
@@ -1151,6 +1139,38 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
                   </div>
                 </div>
               )}
+
+              {/* Native Output Quality Selector (Direct 1K / 2K / 4K / 8K — No Upscaling) */}
+              <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-gray-700">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                    Image Quality (Direct Native)
+                  </span>
+                  <span className="text-[10px] text-gray-400">No upscaling — direct AI output</span>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {(['1K', '2K', '4K', '8K'] as const).map((q) => {
+                    const active = form.quality === q;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => setForm(prev => ({ ...prev, quality: q }))}
+                        className={`py-2.5 px-2 rounded-xl border text-center transition-all cursor-pointer ${
+                          active
+                            ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-bold'
+                            : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600'
+                        }`}
+                      >
+                        <div className="text-sm font-extrabold">{q}</div>
+                        <div className="text-[10px] text-gray-500 dark:text-gray-400">
+                          {q === '1K' ? 'Standard' : q === '2K' ? 'HD' : q === '4K' ? 'Ultra HD' : 'Master'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Master Generate Button */}
               <button

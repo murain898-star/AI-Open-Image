@@ -1176,6 +1176,7 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
 
       const ai = new GoogleGenAI({
         apiKey: serverApiKey,
+        apiVersion: 'v1beta',
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
       });
 
@@ -1291,20 +1292,164 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         return res.status(mapped.status).json({ error: mapped.error });
       }
 
+      if (task === 'upscale-image') {
+        const imageDataUrl = String(req.body?.imageDataUrl || '');
+        const rawTarget = String(req.body?.targetSize || '4K').trim().toUpperCase();
+        const targetSize: '2K' | '4K' | '8K' = rawTarget === '8K' ? '8K' : rawTarget === '2K' ? '2K' : '4K';
+        const matches = imageDataUrl.match(/^data:([A-Za-z0-9-+\/]+);base64,(.+)$/);
+        if (!matches) {
+          return res.status(400).json({ error: "Valid image data is required for AI upscaling." });
+        }
+
+        const imageBetaAi = new GoogleGenAI({
+          apiKey: serverApiKey,
+          apiVersion: 'v1beta',
+          httpOptions: { timeout: 300_000, headers: { 'User-Agent': 'aistudio-build' } }
+        });
+
+        try {
+          const interaction: any = await imageBetaAi.interactions.create({
+            model: 'gemini-nano-banana-3',
+            input: [{ type: 'image', mime_type: matches[1], data: matches[2] }],
+            generation_config: { image_config: { task: 'upscale' } },
+            response_format: { type: 'image', image_size: targetSize },
+            store: false
+          } as any);
+
+          let outUrl = '';
+          if (interaction?.output_image?.data) {
+            outUrl = `data:${interaction.output_image.mime_type || 'image/png'};base64,${interaction.output_image.data}`;
+          } else {
+            for (const step of interaction?.steps ?? []) {
+              if (step?.type === 'model_output') {
+                for (const block of step?.content ?? []) {
+                  if (block?.type === 'image' && block?.data) {
+                    outUrl = `data:${block.mime_type || 'image/png'};base64,${block.data}`;
+                    break;
+                  }
+                }
+              }
+              if (outUrl) break;
+            }
+          }
+
+          if (!outUrl) {
+            return res.status(500).json({ error: `AI upscale completed but returned no ${targetSize} image.` });
+          }
+
+          return res.json({
+            url: outUrl,
+            engine: `gemini-nano-banana-3 (AI Upscale ${targetSize})`,
+            imageSize: targetSize
+          });
+        } catch (err: any) {
+          const mapped = mapGeminiError(err);
+          return res.status(mapped.status).json({ error: mapped.error });
+        }
+      }
+
       if (task === 'generate-video') {
         const prompt = String(req.body?.prompt || '').trim();
         const image = req.body?.image;
-        const videoModels = ['veo-3.1-lite-generate-preview', 'veo-3.1-generate-preview', 'veo-2.0-generate-001'];
+        const rawRes = String(req.body?.resolution || '1080p').trim().toLowerCase();
+        const resolution: '360p' | '720p' | '1080p' | '4k' =
+          rawRes.includes('4k') ? '4k' : rawRes.includes('1080') ? '1080p' : rawRes.includes('360') ? '360p' : '720p';
+        const durNum = Math.max(3, Math.min(15, Math.round(Number(req.body?.duration) || 5)));
+        const aspectRatio: '9:16' | '16:9' = req.body?.aspectRatio === '16:9' ? '16:9' : '9:16';
+
+        // 1) Primary Video Engine: gemini-omni-1.2-flash (v1beta interactions.create)
+        const mediaBetaAi = new GoogleGenAI({
+          apiKey: serverApiKey,
+          apiVersion: 'v1beta',
+          httpOptions: { timeout: 300_000, headers: { 'User-Agent': 'aistudio-build' } }
+        });
+
         let lastErr: any = null;
+        try {
+          const videoInput: any = image?.data
+            ? [
+                { type: 'image', mime_type: image.mimeType || 'image/jpeg', data: image.data },
+                { type: 'text', text: prompt || 'Animate this exact image smoothly with realistic natural motion.' }
+              ]
+            : prompt;
+
+          const interaction: any = await mediaBetaAi.interactions.create(
+            {
+              model: 'gemini-omni-1.2-flash',
+              input: videoInput,
+              background: false,
+              store: false,
+              stream: false,
+              response_format: {
+                type: 'video',
+                aspect_ratio: aspectRatio,
+                duration: `${durNum}s`,
+                resolution,
+              }
+            } as any,
+            { timeout: 300_000 }
+          );
+
+          const videoPart = interaction?.output_video;
+          if (videoPart?.data) {
+            return res.json({
+              done: true,
+              videoDataUrl: `data:${videoPart.mime_type || 'video/mp4'};base64,${videoPart.data}`,
+              modelUsed: 'gemini-omni-1.2-flash',
+              resolution,
+              duration: durNum,
+              aspectRatio
+            });
+          } else if (videoPart?.uri) {
+            const parsedUri = new URL(videoPart.uri);
+            if (parsedUri.protocol !== 'https:' || parsedUri.hostname !== 'generativelanguage.googleapis.com') {
+              throw new Error(`Unexpected video output host: ${parsedUri.origin}`);
+            }
+            const upstream = await fetch(parsedUri, {
+              headers: { 'x-goog-api-key': serverApiKey }
+            });
+            if (!upstream.ok) {
+              throw new Error(`Video download failed: HTTP ${upstream.status}`);
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            const mime = upstream.headers.get('content-type') || 'video/mp4';
+            return res.json({
+              done: true,
+              videoDataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+              modelUsed: 'gemini-omni-1.2-flash',
+              resolution,
+              duration: durNum,
+              aspectRatio
+            });
+          }
+        } catch (omniErr: any) {
+          lastErr = omniErr;
+          const msg = omniErr?.message || '';
+          console.warn('[Video Gen] gemini-omni-1.2-flash error:', msg.slice(0, 180));
+          if (
+            msg.includes("reported as leaked") ||
+            msg.includes("API_KEY_INVALID") ||
+            msg.includes("PERMISSION_DENIED") ||
+            msg.includes("BILLING_DISABLED") ||
+            msg.includes("billed users")
+          ) {
+            const mapped = mapGeminiError(omniErr);
+            return res.status(mapped.status).json({ error: mapped.error });
+          }
+        }
+
+        // 2) Fallback: Veo models with requested resolution (720p or 1080p) and aspectRatio
+        const veoResolution = resolution === '360p' ? '720p' : resolution === '4k' ? '1080p' : resolution;
+        const videoModels = ['veo-3.1-generate-preview', 'veo-3.1-lite-generate-preview', 'veo-2.0-generate-001'];
         for (const vm of videoModels) {
           try {
             const op = await ai.models.generateVideos({
               model: vm,
               prompt,
               image: image?.data ? { imageBytes: image.data, mimeType: image.mimeType || 'image/jpeg' } : undefined,
-              config: { numberOfVideos: 1, resolution: '720p', aspectRatio: '9:16' }
+              config: { numberOfVideos: 1, resolution: veoResolution, aspectRatio }
             });
-            return res.json({ operation: op, modelUsed: vm });
+            return res.json({ operation: op, modelUsed: vm, resolution: veoResolution, aspectRatio });
           } catch (e: any) {
             lastErr = e;
             const msg = e?.message || "";
@@ -1330,7 +1475,11 @@ Strict quality guidelines: Photorealistic commercial studio photograph, crisp tr
         if (!downloadLink) {
           return res.status(500).json({ error: "Video generation completed but no video file URL was returned." });
         }
-        const vidRes = await fetch(downloadLink, {
+        const parsedUri = new URL(downloadLink);
+        if (parsedUri.protocol !== 'https:' || parsedUri.hostname !== 'generativelanguage.googleapis.com') {
+          return res.status(500).json({ error: `Unexpected video host: ${parsedUri.origin}` });
+        }
+        const vidRes = await fetch(parsedUri, {
           headers: { 'x-goog-api-key': serverApiKey }
         });
         if (!vidRes.ok) {

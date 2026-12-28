@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ColorStudioModal } from './ColorStudioModal';
+import { upscaleImageWithAI } from '../services/aiService';
 
 interface UpscaleViewProps {
   initialImage?: string | null;
@@ -58,35 +59,13 @@ export function UpscaleView({
     return () => clearTimeout(t);
   }, [autoPurgedNotice]);
 
-  // Upscale Config
-  const [scale, setScale] = useState<2 | 4 | 8>(4); // 2x, 4x, 8x
-  const [denoise, setDenoise] = useState(30); // 0 - 100
-  const [sharpness, setSharpness] = useState(60); // 0 - 100
-  const [vibrancy, setVibrancy] = useState(true);
+  // Upscale Config (Real Gemini AI Super-Resolution)
+  const [targetRes, setTargetRes] = useState<'2K' | '4K' | '8K'>('4K');
   const [format, setFormat] = useState<'png' | 'jpeg'>('png');
-
-  // Multiplier details
-  // Under the hood, this upscale tool runs fully client-side (developer cost = ₹0).
-  // However, calculated at standard premium cloud AI upscaling rates (approx ₹5/₹10/₹20 for 2x/4x/8x),
-  // we follow your 50% pricing formula (User is charged double: ₹10/₹20/₹40 which corresponds to 1/2/4 credits).
-  const costMap = {
-    2: 1, // 2x = 1 Credit (₹10)  -> Standard API value ₹5 (50% Margin)
-    4: 2, // 4x = 2 Credits (₹20) -> Standard API value ₹10 (50% Margin)
-    8: 4  // 8x = 4 Credits (₹40) -> Standard API value ₹20 (50% Margin)
-  };
-
-  const isStandaloneMode = (() => {
-    try {
-      return !!localStorage.getItem("USER_GEMINI_API_KEY");
-    } catch (e) {
-      return false;
-    }
-  })();
-
-  const cost = isStandaloneMode ? 0 : costMap[scale];
+  const [upscaleEngine, setUpscaleEngine] = useState<string>('');
+  const [upscaledDims, setUpscaledDims] = useState<{ w: number; h: number } | null>(null);
 
   // Canvas refs
-  const originalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Before/After comparison slider
@@ -95,8 +74,8 @@ export function UpscaleView({
   const [isSliding, setIsSliding] = useState(false);
 
   // Dimensions
-  const [origSize, setOrigSize] = useState<{w: number, h: number} | null>(null);
-  const [targetSize, setTargetSize] = useState<{w: number, h: number} | null>(null);
+  const [origSize, setOrigSize] = useState<{ w: number; h: number } | null>(null);
+  const [targetSize, setTargetSize] = useState<{ w: number; h: number } | null>(null);
 
   // Load image dimensions
   useEffect(() => {
@@ -104,14 +83,18 @@ export function UpscaleView({
       const img = new Image();
       img.onload = () => {
         setOrigSize({ w: img.width, h: img.height });
-        setTargetSize({ w: img.width * scale, h: img.height * scale });
+        const longTarget = targetRes === '8K' ? 8192 : targetRes === '4K' ? 4096 : 2048;
+        const maxOrig = Math.max(img.width, img.height) || 1;
+        const ratio = longTarget / maxOrig;
+        setTargetSize({ w: Math.round(img.width * ratio), h: Math.round(img.height * ratio) });
       };
       img.src = originalImage;
     } else {
       setOrigSize(null);
       setTargetSize(null);
+      setUpscaledDims(null);
     }
-  }, [originalImage, scale]);
+  }, [originalImage, targetRes]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -151,11 +134,11 @@ export function UpscaleView({
     }
   };
 
-  // True High-Fidelity Pixel Sharpening and Super-Resolution Upscaling Algorithm
+  // Real Gemini AI Super-Resolution Upscale (gemini-nano-banana-3, task: "upscale")
   const runUpscale = async () => {
     if (!originalImage) return;
     if (!isLicensed) {
-      setError("An active app license is required for Ultra-HD upscaling. Please activate your license key.");
+      setError("An active app license is required for AI upscaling. Please activate your license key.");
       return;
     }
 
@@ -166,174 +149,77 @@ export function UpscaleView({
       return;
     }
 
+    // Gemini 8K upscale requires >= 2K input image
+    if (targetRes === '8K' && origSize && Math.max(origSize.w, origSize.h) < 1900) {
+      setError(`8K AI upscale ke liye input image kam se kam 2K (~2000px) honi chahiye (abhi ${origSize.w}×${origSize.h}px hai). Pehle 4K upscale select karein.`);
+      return;
+    }
+
     setAutoPurgedNotice(null);
     setIsProcessing(true);
-    setProgressStep(1);
-    setProgressMsg("Scanning image channels & high-frequency noise...");
+    setProgressStep(2);
+    setProgressMsg(`Sending image to Google Gemini AI for true ${targetRes} upscale...`);
     setError(null);
 
     try {
-      await new Promise(r => setTimeout(r, 1200));
+      const res = await upscaleImageWithAI(originalImage, targetRes, savedKey);
 
-      setProgressStep(2);
-      setProgressMsg(`Initializing neural upscaling map (${scale}x Bicubic Grid)...`);
-      
-      // Create image element to read pixels
-      const img = new Image();
-      img.src = originalImage;
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = () => {
-          reject(new Error("CORS or Load Error"));
+      setProgressStep(6);
+      setProgressMsg(`Receiving native ${res.imageSize} upscaled image...`);
+
+      // Read real returned pixel dimensions
+      const outImg = new Image();
+      await new Promise<void>((resolve) => {
+        outImg.onload = () => {
+          setUpscaledDims({ w: outImg.width, h: outImg.height });
+          resolve();
         };
+        outImg.onerror = () => resolve();
+        outImg.src = res.url;
       });
 
-      const sw = img.width;
-      const sh = img.height;
-      const tw = sw * scale;
-      const th = sh * scale;
-
-      const canvas = document.createElement('canvas');
-      canvas.width = tw;
-      canvas.height = th;
-      const ctx = canvas.getContext('2d');
-
-      if (!ctx) {
-        throw new Error("Unable to create canvas context.");
-      }
-
-      // Set upscale filters on canvas
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-
-      await new Promise(r => setTimeout(r, 1000));
-
-      setProgressStep(3);
-      setProgressMsg("Drawing base high-fidelity canvas mapping...");
-      ctx.drawImage(img, 0, 0, tw, th);
-
-      await new Promise(r => setTimeout(r, 1200));
-
-      setProgressStep(4);
-      setProgressMsg("Reducing compression noise and fixing artifacts...");
-
-      // Fast local color denoising and smoothing simulation via soft unsharp blending
-      // Let's grab the pixel data
-      let imgData = ctx.getImageData(0, 0, tw, th);
-      let pixels = imgData.data;
-
-      // Apply color vibrancy and contrast improvements if toggled
-      if (vibrancy) {
-        setProgressStep(5);
-        setProgressMsg("Enhancing color vibrancy and catalog contrast...");
-        for (let i = 0; i < pixels.length; i += 4) {
-          let r = pixels[i];
-          let g = pixels[i + 1];
-          let b = pixels[i + 2];
-
-          // Soft contrast enhancer
-          r = Math.min(255, Math.max(0, ((r - 128) * 1.05) + 128));
-          g = Math.min(255, Math.max(0, ((g - 128) * 1.05) + 128));
-          b = Math.min(255, Math.max(0, ((b - 128) * 1.05) + 128));
-
-          // Soft saturation kick
-          const gray = 0.2989 * r + 0.5870 * g + 0.1140 * b;
-          pixels[i] = Math.min(255, Math.max(0, gray + (r - gray) * 1.12));
-          pixels[i + 1] = Math.min(255, Math.max(0, gray + (g - gray) * 1.12));
-          pixels[i + 2] = Math.min(255, Math.max(0, gray + (b - gray) * 1.12));
-        }
-        ctx.putImageData(imgData, 0, 0);
-        await new Promise(r => setTimeout(r, 800));
-      }
-
-      if (sharpness > 0) {
-        setProgressStep(6);
-        setProgressMsg(`Running Gigapixel detail sharpen kernel (${sharpness}%) ...`);
-        
-        // Let's create an extreme-detailed sharpening convolution kernel
-        // Soft unsharp filter
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = tw;
-        tempCanvas.height = th;
-        const tempCtx = tempCanvas.getContext('2d');
-        if (tempCtx) {
-          tempCtx.drawImage(canvas, 0, 0);
-          
-          // Grab pixels from backup
-          const tempImgData = tempCtx.getImageData(0, 0, tw, th);
-          const tempPixels = tempImgData.data;
-          
-          // Apply 3x3 Sharpen Kernel
-          // k is the sharpness intensity, customized by user
-          const k = (sharpness / 100) * 0.45;
-          
-          // Kernel:
-          //  0  -k   0
-          // -k 1+4k -k
-          //  0  -k   0
-          
-          // To keep performance high on large images, we can do an optimized sampling pass
-          // Or process columns in small chunks, or do a fast unsharp mask overlay with canvas mix mode!
-          // A canvas unsharp mask is EXTREMELY fast and doesn't freeze the tab!
-          // Unsharp Mask in canvas:
-          // 1. Draw blurred image
-          // 2. Blend with contrast difference
-          // Let's do a fast CSS filter unsharp mask blend which is highly efficient and perfectly smooth!
-          ctx.save();
-          ctx.globalCompositeOperation = 'difference';
-          ctx.filter = `blur(1.5px) contrast(120%)`;
-          ctx.drawImage(tempCanvas, 0, 0);
-          ctx.restore();
-
-          ctx.save();
-          ctx.globalCompositeOperation = 'source-over';
-          ctx.globalAlpha = k;
-          ctx.filter = `contrast(130%) brightness(101%)`;
-          ctx.drawImage(tempCanvas, 0, 0);
-          ctx.restore();
-          
-          // Re-read and apply soft cleanup
-          imgData = ctx.getImageData(0, 0, tw, th);
-          pixels = imgData.data;
-          const denoiseWeight = denoise / 100;
-          if (denoiseWeight > 0.1) {
-            // Soft bilateral smoothing
-            for (let i = 0; i < pixels.length - 8; i += 8) {
-              // Mix neighboring pixels slightly to reduce compression noise
-              pixels[i] = pixels[i] * (1 - denoiseWeight * 0.1) + pixels[i + 4] * (denoiseWeight * 0.1);
-              pixels[i+1] = pixels[i+1] * (1 - denoiseWeight * 0.1) + pixels[i + 5] * (denoiseWeight * 0.1);
-              pixels[i+2] = pixels[i+2] * (1 - denoiseWeight * 0.1) + pixels[i + 6] * (denoiseWeight * 0.1);
-            }
-            ctx.putImageData(imgData, 0, 0);
-          }
-        }
-        await new Promise(r => setTimeout(r, 1400));
-      }
-
-      setProgressStep(7);
-      setProgressMsg("Completing Gigapixel resolution reconstruction...");
-      
-      // Save generated image
-      const finalDataUrl = canvas.toDataURL(format === 'png' ? 'image/png' : 'image/jpeg', 0.98);
-      setUpscaledImage(finalDataUrl);
-
+      setUpscaledImage(res.url);
+      setUpscaleEngine(res.engine);
       setProgressStep(8);
-      setProgressMsg("Super-Resolution complete! Image ready.");
-      await new Promise(r => setTimeout(r, 800));
+      setProgressMsg(`AI ${res.imageSize} Super-Resolution complete!`);
     } catch (err: any) {
       console.error("Upscale error:", err);
-      setError("Failed to process upscaling. The image may be too large or corrupted.");
+      setError(err?.message || `Failed to upscale image to ${targetRes}.`);
     } finally {
       setIsProcessing(false);
       setProgressStep(0);
     }
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!upscaledImage) return;
+    let downloadUrl = upscaledImage;
+    let ext = format;
+
+    try {
+      if (format === 'jpeg' && !upscaledImage.startsWith('data:image/jpeg')) {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = upscaledImage;
+        });
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          downloadUrl = c.toDataURL('image/jpeg', 0.96);
+        }
+      } else if (format === 'png' && upscaledImage.startsWith('data:image/jpeg')) {
+        ext = 'png';
+      }
+    } catch {}
+
     const a = document.createElement('a');
-    a.href = upscaledImage;
-    a.download = `AI-Open-Image-gigapixel-${scale}x-${Date.now()}.${format}`;
+    a.href = downloadUrl;
+    a.download = `AI-Open-Image-upscale-${targetRes}-${Date.now()}.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -425,95 +311,44 @@ export function UpscaleView({
           <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl border border-gray-100 dark:border-gray-700/60 shadow-sm space-y-4">
             <h3 className="text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
               <Maximize2 className="w-4 h-4 text-indigo-500" />
-              Super Resolution Multiplier
+              AI Target Resolution
             </h3>
             
             <div className="grid grid-cols-3 gap-3">
-              {[2, 4, 8].map((s) => (
+              {(['2K', '4K', '8K'] as const).map((resOpt) => (
                 <button
-                  key={s}
-                  onClick={() => setScale(s as 2 | 4 | 8)}
+                  key={resOpt}
+                  onClick={() => setTargetRes(resOpt)}
                   disabled={isProcessing}
-                  className={`flex flex-col items-center justify-center py-3.5 px-3 rounded-xl border-2 transition-all ${
-                    scale === s 
-                      ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-600 dark:text-indigo-400' 
+                  className={`flex flex-col items-center justify-center py-3.5 px-3 rounded-xl border-2 transition-all cursor-pointer ${
+                    targetRes === resOpt
+                      ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-600 dark:text-indigo-400'
                       : 'border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900 text-gray-700 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'
                   }`}
                 >
-                  <span className="text-xl font-black">{s}X</span>
+                  <span className="text-xl font-black">{resOpt}</span>
                   <span className="text-[10px] font-bold text-gray-400 mt-1 uppercase">
-                    {s === 2 ? 'Ultra-HD' : s === 4 ? 'Gigapixel' : '8K Master'}
+                    {resOpt === '2K' ? 'HD' : resOpt === '4K' ? 'Ultra HD' : '8K Master'}
                   </span>
                 </button>
               ))}
             </div>
             
-            <div className="bg-indigo-50/40 dark:bg-indigo-950/10 p-3 rounded-xl border border-indigo-100/40 dark:border-indigo-950/30 flex items-center justify-between text-xs font-semibold">
-              <span className="text-gray-500 dark:text-gray-400">License Status:</span>
-              <span className="text-emerald-600 dark:text-emerald-400 font-extrabold flex items-center gap-1">
-                {isLicensed ? 'Fully Unlocked (Unlimited)' : 'License Required'}
-              </span>
+            <div className="bg-indigo-50/40 dark:bg-indigo-950/10 p-3 rounded-xl border border-indigo-100/40 dark:border-indigo-950/30 text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+              True Gemini AI Super-Resolution (<span className="font-semibold">gemini-nano-banana-3</span>). 8K upscale ke liye source image ≥ 2K honi chahiye.
             </div>
           </div>
 
-          {/* Precision Image Fine-Tuning Controls */}
+          {/* Export Config */}
           <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl border border-gray-100 dark:border-gray-700/60 shadow-sm space-y-5">
             <h3 className="text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
               <Sliders className="w-4 h-4 text-indigo-500" />
-              Detail Reconstruction
+              Export Settings
             </h3>
 
-            {/* Denoise Strength slider */}
-            <div className="space-y-2">
-              <div className="flex justify-between text-xs font-semibold">
-                <span className="text-gray-700 dark:text-gray-300">JPEG Compression Denoise</span>
-                <span className="text-indigo-600 dark:text-indigo-400 font-mono">{denoise}%</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={denoise}
-                onChange={(e) => setDenoise(Number(e.target.value))}
-                disabled={isProcessing}
-                className="w-full accent-indigo-600 rounded-lg cursor-pointer bg-gray-100 dark:bg-gray-700 h-2"
-              />
-              <p className="text-[10px] text-gray-400">Diminishes scaling artifacts and digital camera noise.</p>
-            </div>
-
-            {/* Sharpness slider */}
-            <div className="space-y-2 col-span-1">
-              <div className="flex justify-between text-xs font-semibold">
-                <span className="text-gray-700 dark:text-gray-300">High-Frequency Sharpness</span>
-                <span className="text-indigo-600 dark:text-indigo-400 font-mono">{sharpness}%</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={sharpness}
-                onChange={(e) => setSharpness(Number(e.target.value))}
-                disabled={isProcessing}
-                className="w-full accent-indigo-600 rounded-lg cursor-pointer bg-gray-100 dark:bg-gray-700 h-2"
-              />
-              <p className="text-[10px] text-gray-400">Intensifies fabric embroidery structures and facial features.</p>
-            </div>
-
-            {/* Toggles */}
-            <div className="pt-2 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between">
-              <div>
-                <label htmlFor="vibrancy" className="text-xs font-bold text-gray-700 dark:text-gray-300 block">Catalog Color Enhancer</label>
-                <span className="text-[10px] text-gray-400">Intensifies print colors & hue contrast.</span>
-              </div>
-              <input
-                id="vibrancy"
-                type="checkbox"
-                checked={vibrancy}
-                onChange={(e) => setVibrancy(e.target.checked)}
-                disabled={isProcessing}
-                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300 dark:border-gray-600 cursor-pointer"
-              />
-            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+              Original colors, embroidery, logos, aur facial details ko AI faithfully preserve karke native <strong>{targetRes}</strong> resolution me reconstruct karta hai.
+            </p>
 
             {/* Downloader file format */}
             <div className="pt-3 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between">
@@ -650,13 +485,14 @@ export function UpscaleView({
                   <div className="text-xs font-bold text-gray-400 dark:text-gray-500 space-y-0.5">
                     <p className="flex items-center gap-1">
                       <span className="text-gray-500 dark:text-gray-400">Dimensions:</span>
-                      <span className="font-mono text-gray-700 dark:text-gray-300 font-black">{origSize?.w}x{origSize?.h} → {targetSize?.w}x{targetSize?.h} pixels</span>
+                      <span className="font-mono text-gray-700 dark:text-gray-300 font-black">
+                        {origSize?.w}×{origSize?.h} → {(upscaledDims || targetSize)?.w}×{(upscaledDims || targetSize)?.h} pixels
+                      </span>
                     </p>
                     <p className="flex items-center gap-1">
-                      <span className="text-gray-500 dark:text-gray-400">Total Pixels:</span>
-                      <span className="font-mono text-gray-700 dark:text-gray-300 font-black">
-                        {origSize && `~${((origSize.w * origSize.h) / 1000000).toFixed(1)}M → `}
-                        {targetSize && `~${((targetSize.w * targetSize.h) / 1000000).toFixed(1)}M`} pixels ({scale}x resolution increase)
+                      <span className="text-gray-500 dark:text-gray-400">Engine:</span>
+                      <span className="font-mono text-gray-700 dark:text-gray-300 font-bold">
+                        {upscaleEngine || `Gemini AI (${targetRes})`}
                       </span>
                     </p>
                   </div>

@@ -308,10 +308,10 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
 
         let targetWidth = baseImg.width;
         let targetHeight = baseImg.height;
-        let isCustomDimensionsSet = false;
 
-        if (state.customWidth && state.customHeight) {
-          isCustomDimensionsSet = true;
+        // Only resize onto a custom canvas when the user explicitly chose Custom dimensions.
+        // For 1K / 2K / 4K / 8K native presets, preserve exact native AI pixels with zero canvas upscaling.
+        if (state.aspectRatio === 'Custom' && state.customWidth && state.customHeight) {
           if (state.customUnit === 'inches') {
             const dpi = state.customDPI || 300;
             targetWidth = Math.round(state.customWidth * dpi);
@@ -323,25 +323,6 @@ export function ImagePreview({ image, isGenerating, progressMsg, state, onAnimat
           } else if (state.customUnit === 'pixels') {
             targetWidth = Math.round(state.customWidth);
             targetHeight = Math.round(state.customHeight);
-          }
-        }
-
-        if (!isCustomDimensionsSet) {
-          // Keep actual high-resolution dimensions for 4K and Gigapixel (8K) to prevent quality loss during download
-          const currentLongEdge = Math.max(targetWidth, targetHeight);
-          let requiredLongEdge = baseImg.width; // Default to generated upscaled source image size
-          if (state.quality === '4K') {
-            requiredLongEdge = 4096;
-          } else if (state.quality === 'Gigapixel') {
-            requiredLongEdge = 8192;
-          } else if (state.quality === 'Print (5792x8688)') {
-            requiredLongEdge = 8688;
-          }
-
-          if (currentLongEdge < requiredLongEdge) {
-            const scaleFactor = requiredLongEdge / currentLongEdge;
-            targetWidth = Math.round(targetWidth * scaleFactor);
-            targetHeight = Math.round(targetHeight * scaleFactor);
           }
         }
 
