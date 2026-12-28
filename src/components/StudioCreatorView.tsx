@@ -23,7 +23,7 @@ import {
   SlidersHorizontal
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { getDeviceAuthHeaders } from '../lib/deviceIdentity';
+import { getDeviceAuthHeaders, notifyLicenseLocked } from '../lib/deviceIdentity';
 import { ColorStudioModal } from './ColorStudioModal';
 
 type StudioMode = 'product' | 'custom' | 'fashion';
@@ -410,6 +410,9 @@ export function StudioCreatorView({ isLicensed, onNavigateToLicense, geminiApiKe
           try {
             const errJson = JSON.parse(rawText);
             errMsgLocal = errJson.error || errJson.message || errMsgLocal;
+            if (response.status === 403 && (errJson?.expired || errJson?.cancelled || errJson?.code === 'LICENSE_DEVICE_LOCKED')) {
+              notifyLicenseLocked({ reason: errMsgLocal, expired: Boolean(errJson?.expired), cancelled: Boolean(errJson?.cancelled) });
+            }
           } catch {
             if (response.status === 413) {
               errMsgLocal = 'Uploaded photos are too large. Please use slightly smaller images.';

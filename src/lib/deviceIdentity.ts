@@ -64,6 +64,69 @@ export function getDeviceLabel(): string {
   return `${getOsFamily(ua, platform)} · ${getBrowserFamily(ua)}`;
 }
 
+let cachedWebGlRenderer: string | null = null;
+
+function getWebGlRendererSignature(): string {
+  if (cachedWebGlRenderer !== null) return cachedWebGlRenderer;
+  if (typeof document === 'undefined') {
+    cachedWebGlRenderer = '';
+    return '';
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      canvas.getContext('webgl') ||
+      (canvas.getContext('experimental-webgl') as WebGLRenderingContext | null);
+    if (!gl) {
+      cachedWebGlRenderer = '';
+      return '';
+    }
+    const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+    if (debugExt) {
+      const vendor = String(gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL) || '');
+      const renderer = String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '');
+      cachedWebGlRenderer = `${vendor}~${renderer}`.slice(0, 120);
+      return cachedWebGlRenderer;
+    }
+    cachedWebGlRenderer = String(gl.getParameter(gl.RENDERER) || '').slice(0, 120);
+    return cachedWebGlRenderer;
+  } catch {
+    cachedWebGlRenderer = '';
+    return '';
+  }
+}
+
+/**
+ * Browser-independent hardware fingerprint for the physical computer.
+ * Remains consistent across Chrome, Edge, Firefox, Brave, and Incognito windows
+ * on the same machine even if localStorage is cleared.
+ */
+export function getMachineFingerprint(): string {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'HW-SERVER';
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const os = getOsFamily(ua, platform);
+  const cores = String((navigator as any).hardwareConcurrency || '');
+  const mem = String((navigator as any).deviceMemory || '');
+  const tz = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      return '';
+    }
+  })();
+  const screenSig =
+    typeof screen !== 'undefined'
+      ? `${screen.width}x${screen.height}x${screen.colorDepth}`
+      : '0x0x0';
+  const touchPoints = String((navigator as any).maxTouchPoints || 0);
+  const lang = (navigator.language || 'en').split('-')[0].toLowerCase();
+  const gpu = getWebGlRendererSignature();
+
+  const raw = [os, platform, cores, mem, tz, screenSig, touchPoints, lang, gpu].join('|');
+  return `HW-${fnv1aHash(raw)}-${fnv1aHash(raw.split('').reverse().join(''))}`;
+}
+
 export function getDeviceFingerprint(): string {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'FP-SERVER';
   const ua = navigator.userAgent || '';
@@ -93,6 +156,7 @@ export function getDeviceAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'x-device-id': getOrCreateDeviceId(),
     'x-device-fingerprint': getDeviceFingerprint(),
+    'x-machine-fingerprint': getMachineFingerprint(),
     'x-device-label': getDeviceLabel(),
   };
 
@@ -103,6 +167,12 @@ export function getDeviceAuthHeaders(): Record<string, string> {
         const parsed = JSON.parse(storedLic);
         if (parsed?.key) {
           headers['x-license-key'] = String(parsed.key).trim().toUpperCase();
+        }
+        if (parsed?.expiresAt) {
+          headers['x-license-expires-at'] = String(parsed.expiresAt).trim();
+        }
+        if (parsed?.type) {
+          headers['x-license-type'] = String(parsed.type).trim().toLowerCase();
         }
       }
     } catch {}
@@ -125,4 +195,18 @@ export function getDeviceAuthHeaders(): Record<string, string> {
   }
 
   return headers;
+}
+
+export function notifyLicenseLocked(detail: {
+  reason?: string;
+  expired?: boolean;
+  cancelled?: boolean;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('fashion_ai_license');
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent('fashion_ai_license_locked', { detail }));
+  } catch {}
 }

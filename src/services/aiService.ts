@@ -1,5 +1,5 @@
 import { AppState, CatalogueModelGarments } from "../types";
-import { getDeviceAuthHeaders } from "../lib/deviceIdentity";
+import { getDeviceAuthHeaders, notifyLicenseLocked } from "../lib/deviceIdentity";
 
 // Helper to resize image before sending to API to prevent "Payload Too Large" errors
 async function resizeImageBase64(base64Str: string, maxWidth = 768, maxHeight = 768): Promise<string> {
@@ -408,6 +408,9 @@ Background environment: ${getBackgroundDescription(state)}`;
     });
     const startData = await startRes.json().catch(() => ({}));
     if (!startRes.ok || !startData?.operation) {
+      if (startRes.status === 403 && (startData?.expired || startData?.cancelled || startData?.code === 'LICENSE_DEVICE_LOCKED')) {
+        notifyLicenseLocked({ reason: startData?.error, expired: Boolean(startData?.expired), cancelled: Boolean(startData?.cancelled) });
+      }
       throw new Error(startData?.error || "Failed to start video generation.");
     }
 
@@ -429,6 +432,9 @@ Background environment: ${getBackgroundDescription(state)}`;
       });
       const pollData = await pollRes.json().catch(() => ({}));
       if (!pollRes.ok) {
+        if (pollRes.status === 403 && (pollData?.expired || pollData?.cancelled || pollData?.code === 'LICENSE_DEVICE_LOCKED')) {
+          notifyLicenseLocked({ reason: pollData?.error, expired: Boolean(pollData?.expired), cancelled: Boolean(pollData?.cancelled) });
+        }
         throw new Error(pollData?.error || "Failed while polling video status.");
       }
       if (pollData.done && pollData.videoDataUrl) {
@@ -676,6 +682,9 @@ ${endInstructionText}`;
           }
         } else {
           const errData = await modelGenRes.json().catch(() => ({}));
+          if (modelGenRes.status === 403 && (errData?.expired || errData?.cancelled || errData?.code === 'LICENSE_DEVICE_LOCKED')) {
+            notifyLicenseLocked({ reason: errData?.error, expired: Boolean(errData?.expired), cancelled: Boolean(errData?.cancelled) });
+          }
           generationError = errData.error || "Failed to generate image with Google Gemini AI model.";
           console.warn("[aiService] /api/generate-fashion-model returned error:", generationError);
         }

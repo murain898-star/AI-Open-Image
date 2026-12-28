@@ -23,6 +23,7 @@ import {
   activateLicenseOnServer,
   fetchClientDeviceIpInfo,
   startFreeTrialOnServer,
+  checkTrialEligibilityOnServer,
   getLicenseRemainingLabel,
   hasUsedFreeTrialLocally
 } from '../lib/licenseUtils';
@@ -40,6 +41,7 @@ interface LicenseViewProps {
   onLicenseActivated: (info: LicenseInfo) => void;
   onCancelSubscription?: () => Promise<{ cancelled: boolean; error?: string }> | void;
   hasUsedTrial?: boolean;
+  knownTrialExpiresAt?: string | null;
   userEmail?: string;
   userName?: string;
   userId?: string;
@@ -51,6 +53,7 @@ export function LicenseView({
   onLicenseActivated,
   onCancelSubscription,
   hasUsedTrial = false,
+  knownTrialExpiresAt = null,
   userEmail = '',
   userName = '',
   userId = '',
@@ -90,12 +93,20 @@ export function LicenseView({
     fetchClientDeviceIpInfo().then((info) => {
       if (mounted && info) {
         setDeviceInfo({ maskedIp: info.maskedIp, deviceLabel: info.deviceLabel });
+        if (info.trialUsed) setTrialExhausted(true);
       }
     });
+    if (!currentLicense) {
+      checkTrialEligibilityOnServer({ userEmail, userId }).then((res) => {
+        if (mounted && res.trialUsed) {
+          setTrialExhausted(true);
+        }
+      });
+    }
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [userEmail, userId, currentLicense]);
 
   const syncLicenseToStorageAndCloud = async (info: LicenseInfo) => {
     try {
@@ -128,6 +139,7 @@ export function LicenseView({
     const result = await startFreeTrialOnServer({
       userEmail,
       userId,
+      knownTrialExpiresAt: knownTrialExpiresAt || undefined,
     });
 
     if (!result.valid || !result.info) {
@@ -183,9 +195,11 @@ export function LicenseView({
       licenseKey: key,
       userEmail,
       userId,
+      knownExpiresAt: knownTrialExpiresAt || undefined,
     });
 
     if (!result.valid || !result.info) {
+      if (result.trialUsed) setTrialExhausted(true);
       setErrorMsg(result.error || 'Invalid or device-locked License Key.');
       setIsValidating(false);
       return;
@@ -399,7 +413,7 @@ export function LicenseView({
                   Try Full AI Studio Free for 5 Days
                 </h3>
                 <p className="text-xs text-emerald-50/90 max-w-xl">
-                  5 din tak sabhi Studio tools free me use karein. 5 din pure hone ke baad app automatically lock ho jayega — aur aap jab chahe Cancel Subscription kar sakte hain.
+                  5 din tak sabhi Studio tools free me use karein. Ek server, computer ya email ID se sirf 1 baar hi free trial milta hai — 5 din pure hone ke baad app automatically lock ho jayega.
                 </p>
               </div>
               <button

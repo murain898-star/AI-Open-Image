@@ -1,8 +1,13 @@
 import {
   getOrCreateDeviceId,
   getDeviceFingerprint,
+  getMachineFingerprint,
   getDeviceLabel,
 } from './deviceIdentity';
+import {
+  checkCloudTrialLocks,
+  recordCloudTrialLocks,
+} from './trialLocks';
 
 // Built-in verified Master License Keys & License Validation Engine
 export interface LicenseInfo {
@@ -152,13 +157,24 @@ export function getLicenseRemainingLabel(info?: Pick<LicenseInfo, 'expiresAt' | 
   if (Number.isNaN(expMs)) return info.expiresAt;
   const diffMs = expMs - Date.now();
   if (diffMs <= 0) return 'Expired (Locked)';
-  const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
+  const expiryStamp = new Date(expMs).toLocaleString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const totalMinutes = Math.ceil(diffMs / (1000 * 60));
+  const totalHours = Math.floor(totalMinutes / 60);
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
   if (days >= 1) {
-    return `${days} day${days > 1 ? 's' : ''}${hours > 0 && days < 5 ? ` ${hours} hr${hours > 1 ? 's' : ''}` : ''} remaining (until ${new Date(expMs).toLocaleDateString()})`;
+    return `${days} day${days > 1 ? 's' : ''}${hours > 0 ? ` ${hours} hr${hours > 1 ? 's' : ''}` : ''} left (auto-locks ${expiryStamp})`;
   }
-  return `${Math.max(1, totalHours)} hour${totalHours > 1 ? 's' : ''} remaining`;
+  if (totalHours >= 1) {
+    return `${totalHours} hr${totalHours > 1 ? 's' : ''} left (auto-locks ${expiryStamp})`;
+  }
+  return `${Math.max(1, totalMinutes)} min left (auto-locks ${expiryStamp})`;
 }
 
 /**
@@ -203,7 +219,7 @@ export function validateLicenseKey(rawKey: string): { valid: boolean; info?: Lic
           tier === 'LIFETIME'
             ? 'never'
             : tier === 'TRIAL'
-              ? new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
+              ? ''
               : '2027-12-31T23:59:59Z',
         features:
           tier === 'TRIAL'
@@ -223,34 +239,45 @@ export async function activateLicenseOnServer(params: {
   licenseKey: string;
   userEmail?: string;
   userId?: string;
+  knownExpiresAt?: string;
 }): Promise<{
   valid: boolean;
   info?: LicenseInfo;
   lockedToOtherDevice?: boolean;
   expired?: boolean;
   cancelled?: boolean;
+  trialUsed?: boolean;
   error?: string;
 }> {
   try {
     const res = await fetch('/api/license?action=activate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-machine-fingerprint': getMachineFingerprint(),
+      },
       body: JSON.stringify({
         licenseKey: params.licenseKey.trim().toUpperCase(),
         deviceId: getOrCreateDeviceId(),
         deviceFingerprint: getDeviceFingerprint(),
+        machineFingerprint: getMachineFingerprint(),
         deviceLabel: getDeviceLabel(),
         userEmail: params.userEmail || '',
         userId: params.userId || '',
+        knownExpiresAt: params.knownExpiresAt || '',
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.valid || !data?.license) {
+      if (data?.trialUsed) {
+        markFreeTrialUsedLocally();
+      }
       return {
         valid: false,
         lockedToOtherDevice: Boolean(data?.lockedToOtherDevice),
         expired: Boolean(data?.expired),
         cancelled: Boolean(data?.cancelled),
+        trialUsed: Boolean(data?.trialUsed),
         error: data?.error || 'License could not be activated on this computer.',
       };
     }
@@ -266,6 +293,7 @@ export async function activateLicenseOnServer(params: {
 export async function startFreeTrialOnServer(params: {
   userEmail?: string;
   userId?: string;
+  knownTrialExpiresAt?: string;
 }): Promise<{
   valid: boolean;
   info?: LicenseInfo;
@@ -273,15 +301,38 @@ export async function startFreeTrialOnServer(params: {
   error?: string;
 }> {
   try {
+    // 1. Check persistent Firestore SHA-256 locks first (blocks same email, computer hardware, browser, account, or server IP even after serverless cold starts).
+    const cloudLock = await checkCloudTrialLocks({
+      userEmail: params.userEmail,
+      userId: params.userId,
+    });
+    if (cloudLock.blocked) {
+      markFreeTrialUsedLocally();
+      return {
+        valid: false,
+        trialUsed: true,
+        error:
+          cloudLock.reason ||
+          'Is computer, server/IP ya email ID par 5-Day Free Trial pehle hi use kiya ja chuka hai.',
+      };
+    }
+
+    const effectiveKnownExpiry = params.knownTrialExpiresAt || cloudLock.knownExpiresAt || '';
+
     const res = await fetch('/api/license?action=start-trial', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-machine-fingerprint': getMachineFingerprint(),
+      },
       body: JSON.stringify({
         deviceId: getOrCreateDeviceId(),
         deviceFingerprint: getDeviceFingerprint(),
+        machineFingerprint: getMachineFingerprint(),
         deviceLabel: getDeviceLabel(),
         userEmail: params.userEmail || '',
         userId: params.userId || '',
+        knownTrialExpiresAt: effectiveKnownExpiry,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -295,6 +346,27 @@ export async function startFreeTrialOnServer(params: {
         error: data?.error || '5-Day Free Trial activate nahi ho paya.',
       };
     }
+
+    // 2. Atomically record write-once SHA-256 lock docs in Firestore for a freshly issued trial.
+    if (!data?.alreadyActive) {
+      const lockRes = await recordCloudTrialLocks({
+        userEmail: params.userEmail,
+        userId: params.userId,
+        clientIp: data?.clientIp,
+        expiresAt: data.license.expiresAt,
+      });
+      if (!lockRes.ok && lockRes.conflict) {
+        markFreeTrialUsedLocally();
+        return {
+          valid: false,
+          trialUsed: true,
+          error:
+            lockRes.error ||
+            'Is computer, server/IP ya email ID par 5-Day Free Trial pehle hi use kiya ja chuka hai.',
+        };
+      }
+    }
+
     markFreeTrialUsedLocally();
     return { valid: true, info: data.license as LicenseInfo };
   } catch (err: any) {
@@ -303,6 +375,75 @@ export async function startFreeTrialOnServer(params: {
       error: err?.message || 'Network error while starting 5-Day Free Trial.',
     };
   }
+}
+
+export async function checkTrialEligibilityOnServer(params: {
+  userEmail?: string;
+  userId?: string;
+}): Promise<{
+  eligible: boolean;
+  trialUsed: boolean;
+  knownExpiresAt?: string;
+  reason?: string;
+}> {
+  let clientIp = '';
+  let serverBlocked = false;
+  let serverReason: string | undefined;
+  let serverKnownExp: string | undefined;
+
+  try {
+    const res = await fetch('/api/license?action=check-trial', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-machine-fingerprint': getMachineFingerprint(),
+      },
+      body: JSON.stringify({
+        deviceId: getOrCreateDeviceId(),
+        deviceFingerprint: getDeviceFingerprint(),
+        machineFingerprint: getMachineFingerprint(),
+        userEmail: params.userEmail || '',
+        userId: params.userId || '',
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      clientIp = data?.clientIp || '';
+      if (data?.trialUsed) {
+        serverBlocked = true;
+        serverReason = data?.reason;
+        serverKnownExp = data?.knownExpiresAt;
+      }
+    }
+  } catch {}
+
+  if (serverBlocked) {
+    markFreeTrialUsedLocally();
+    return {
+      eligible: false,
+      trialUsed: true,
+      knownExpiresAt: serverKnownExp,
+      reason: serverReason,
+    };
+  }
+
+  const cloudLock = await checkCloudTrialLocks({
+    userEmail: params.userEmail,
+    userId: params.userId,
+    clientIp,
+  });
+
+  if (cloudLock.blocked) {
+    markFreeTrialUsedLocally();
+    return {
+      eligible: false,
+      trialUsed: true,
+      knownExpiresAt: cloudLock.knownExpiresAt,
+      reason: cloudLock.reason,
+    };
+  }
+
+  return { eligible: true, trialUsed: false };
 }
 
 export async function cancelLicenseOnServer(params: {
@@ -350,34 +491,45 @@ export async function verifyLicenseSessionOnServer(params: {
   licenseKey: string;
   userEmail?: string;
   userId?: string;
+  knownExpiresAt?: string;
 }): Promise<{
   valid: boolean;
   info?: LicenseInfo;
   lockedToOtherDevice?: boolean;
   expired?: boolean;
   cancelled?: boolean;
+  trialUsed?: boolean;
   error?: string;
 }> {
   try {
     const res = await fetch('/api/license?action=verify-session', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-machine-fingerprint': getMachineFingerprint(),
+      },
       body: JSON.stringify({
         licenseKey: params.licenseKey.trim().toUpperCase(),
         deviceId: getOrCreateDeviceId(),
         deviceFingerprint: getDeviceFingerprint(),
+        machineFingerprint: getMachineFingerprint(),
         deviceLabel: getDeviceLabel(),
         userEmail: params.userEmail || '',
         userId: params.userId || '',
+        knownExpiresAt: params.knownExpiresAt || '',
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.valid || !data?.license) {
+      if (data?.trialUsed) {
+        markFreeTrialUsedLocally();
+      }
       return {
         valid: false,
         lockedToOtherDevice: Boolean(data?.lockedToOtherDevice),
         expired: Boolean(data?.expired),
         cancelled: Boolean(data?.cancelled),
+        trialUsed: Boolean(data?.trialUsed),
         error: data?.error || 'License is locked or expired on this computer.',
       };
     }
@@ -391,18 +543,32 @@ export async function fetchClientDeviceIpInfo(): Promise<{
   clientIp: string;
   maskedIp: string;
   deviceLabel: string;
+  trialUsed?: boolean;
+  trialReason?: string;
 } | null> {
   try {
-    const res = await fetch('/api/license?action=device-info');
+    const res = await fetch('/api/license?action=device-info', {
+      headers: {
+        'x-device-id': getOrCreateDeviceId(),
+        'x-device-fingerprint': getDeviceFingerprint(),
+        'x-machine-fingerprint': getMachineFingerprint(),
+      },
+    });
     if (!res.ok) return null;
     const data = await res.json();
+    if (data?.trialUsed) {
+      markFreeTrialUsedLocally();
+    }
     return {
       clientIp: data.clientIp || 'unknown',
       maskedIp: data.maskedIp || data.clientIp || 'unknown',
       deviceLabel: getDeviceLabel(),
+      trialUsed: Boolean(data?.trialUsed),
+      trialReason: data?.trialReason,
     };
   } catch {
     return null;
   }
 }
+
 

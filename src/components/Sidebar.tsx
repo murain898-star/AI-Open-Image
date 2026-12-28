@@ -3,7 +3,7 @@ import { AppState, AppMode, Gender, Pose, StyleExtra, BackgroundType, ImageQuali
 import { Uploader } from './Uploader';
 import { Sliders, Palette, Layout, Wand2, Image as ImageIcon, Bookmark, Save, Trash2, Sparkles, Gem, ShieldCheck, Ruler, Scissors, Plus, Key, Lock, KeyRound, AlertCircle } from 'lucide-react';
 import { FidelityMode } from '../types';
-import { getDeviceAuthHeaders } from '../lib/deviceIdentity';
+import { getDeviceAuthHeaders, notifyLicenseLocked } from '../lib/deviceIdentity';
 
 interface SidebarProps {
   state: AppState;
@@ -79,6 +79,9 @@ export function Sidebar({
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.text) {
+        if (response.status === 403 && (data?.expired || data?.cancelled || data?.code === 'LICENSE_DEVICE_LOCKED')) {
+          notifyLicenseLocked({ reason: data?.error, expired: Boolean(data?.expired), cancelled: Boolean(data?.cancelled) });
+        }
         throw new Error(data?.error || "Failed to enhance prompt. Please check your API key.");
       }
       updateState('customPrompt', String(data.text).trim());

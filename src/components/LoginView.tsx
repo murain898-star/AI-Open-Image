@@ -7,13 +7,31 @@ import {
   signInWithEmailAndPassword
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseServiceError } from '../lib/firebase';
-import { Sparkles, AlertCircle, Mail, Lock } from 'lucide-react';
+import {
+  LicenseInfo,
+  startFreeTrialOnServer,
+  checkTrialEligibilityOnServer,
+  hasUsedFreeTrialLocally,
+  markFreeTrialUsedLocally,
+} from '../lib/licenseUtils';
+import { getOrCreateDeviceId } from '../lib/deviceIdentity';
+import { Sparkles, AlertCircle, Mail, Lock, Zap, RefreshCw } from 'lucide-react';
 
 interface LoginViewProps {
   onLocalLogin?: (email: string) => void;
+  onTrialLogin?: (info: LicenseInfo, trialEmail: string, trialUid: string) => void;
+  hasUsedTrial?: boolean;
+  knownTrialExpiresAt?: string | null;
+  externalNotice?: string | null;
 }
 
-export function LoginView({ onLocalLogin }: LoginViewProps) {
+export function LoginView({
+  onLocalLogin,
+  onTrialLogin,
+  hasUsedTrial = false,
+  knownTrialExpiresAt = null,
+  externalNotice = null,
+}: LoginViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSignUp, setIsSignUp] = useState(false);
@@ -21,6 +39,9 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSandboxFallback, setShowSandboxFallback] = useState(false);
+  const [isStartingTrial, setIsStartingTrial] = useState(false);
+  const [trialEligible, setTrialEligible] = useState(false);
+  const [trialBlockedMessage, setTrialBlockedMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const checkSuspension = () => {
@@ -70,6 +91,81 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
       setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (hasUsedTrial || hasUsedFreeTrialLocally()) {
+      setTrialEligible(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      checkTrialEligibilityOnServer({
+        userEmail: email.trim(),
+      }).then((res) => {
+        if (cancelled) return;
+        if (res.trialUsed || !res.eligible) {
+          markFreeTrialUsedLocally();
+          setTrialEligible(false);
+          if (res.reason) {
+            setTrialBlockedMessage(res.reason);
+          }
+        } else {
+          setTrialEligible(true);
+          setTrialBlockedMessage(null);
+        }
+      });
+    }, email.trim() ? 350 : 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hasUsedTrial, email]);
+
+  const handleStartFreeTrialLogin = async () => {
+    if (isStartingTrial || !trialEligible || hasUsedTrial || hasUsedFreeTrialLocally()) return;
+    setIsStartingTrial(true);
+    setError(null);
+    setTrialBlockedMessage(null);
+
+    const deviceId = getOrCreateDeviceId();
+    const typedEmail = email.trim().toLowerCase();
+    const trialEmail =
+      typedEmail && typedEmail.includes('@')
+        ? typedEmail
+        : `trial-${deviceId.toLowerCase()}@openimage.app`;
+    const trialUid = `trial_${deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`;
+
+    const res = await startFreeTrialOnServer({
+      userEmail: trialEmail,
+      userId: trialUid,
+      knownTrialExpiresAt: knownTrialExpiresAt || undefined,
+    });
+
+    if (!res.valid || !res.info) {
+      if (res.trialUsed) {
+        markFreeTrialUsedLocally();
+        setTrialEligible(false);
+      }
+      const msg =
+        res.error ||
+        'Is computer, server/IP ya email ID par 5-Day Free Trial pehle hi use ho chuka hai.';
+      setTrialBlockedMessage(msg);
+      setError(msg);
+      setIsStartingTrial(false);
+      return;
+    }
+
+    markFreeTrialUsedLocally();
+    setTrialEligible(false);
+    if (onTrialLogin) {
+      onTrialLogin(res.info, trialEmail, trialUid);
+    } else if (onLocalLogin) {
+      onLocalLogin(trialEmail);
+    }
+    setIsStartingTrial(false);
+  };
 
   const handleAuthError = (err: any) => {
     if (isFirebaseServiceError(err)) {
@@ -205,7 +301,16 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
           <p className="text-gray-500 dark:text-gray-400 mb-2 transition-colors">ai open image is an artificial intelligence platform for image and video generation and processing.</p>
           <p className="text-gray-500 dark:text-gray-400 mb-8 transition-colors">Sign in to create your cinematic fashion masterpieces.</p>
           
-          {error && !showSandboxFallback && (
+          {(externalNotice || trialBlockedMessage) && (
+            <div className="mb-5 p-3.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/60 rounded-xl flex items-start text-left gap-2.5 transition-colors">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed break-words">
+                {externalNotice || trialBlockedMessage}
+              </p>
+            </div>
+          )}
+
+          {error && !showSandboxFallback && error !== trialBlockedMessage && (
             <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800/50 rounded-xl flex items-start text-left gap-3 transition-colors">
               <AlertCircle className="w-5 h-5 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
               <p className="text-sm text-red-700 dark:text-red-300 break-words">{error}</p>
@@ -297,6 +402,32 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
                   </svg>
                   Google
                 </button>
+
+                {trialEligible && !hasUsedTrial && !hasUsedFreeTrialLocally() && (
+                  <button
+                    type="button"
+                    disabled={isStartingTrial}
+                    onClick={handleStartFreeTrialLogin}
+                    className="w-full flex flex-col items-center justify-center gap-0.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-70 text-white px-6 py-3.5 rounded-xl font-bold shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                  >
+                    <span className="flex items-center justify-center gap-2 text-sm">
+                      {isStartingTrial ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Starting 5-Day Free Trial...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="w-4 h-4 text-amber-200" />
+                          <span>Start 5-Day Free Trial &amp; Login</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="text-[11px] font-medium text-emerald-50/90">
+                      1-click entry · Setup your API key · Auto-locks after 5 days
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="mt-6 text-center space-y-2">

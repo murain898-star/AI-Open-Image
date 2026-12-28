@@ -57,9 +57,11 @@ export interface LicenseBindingRecord {
   boundIp: string;
   boundDeviceId: string;
   boundFingerprint: string;
+  boundMachineFingerprint?: string;
   boundLabel: string;
   userId: string;
   customerEmail: string;
+  canonicalEmail?: string;
   boundAt: string;
   lastVerifiedAt: string;
   source: "razorpay" | "manual" | "trial";
@@ -70,9 +72,11 @@ interface TrialClaimRecord {
   trialKey: string;
   deviceId: string;
   deviceFingerprint: string;
+  machineFingerprint?: string;
   ip: string;
   userId: string;
   customerEmail: string;
+  canonicalEmail?: string;
   claimedAt: string;
   expiresAt: string;
   cancelledAt?: string;
@@ -297,9 +301,15 @@ export interface ServerResponseLike {
 }
 
 export function getClientIp(req: ServerRequestLike): string {
+  const cfIp = req.headers["cf-connecting-ip"];
+  const vercelIp = req.headers["x-vercel-forwarded-for"];
   const forwarded = req.headers["x-forwarded-for"];
   let rawIp = "";
-  if (typeof forwarded === "string" && forwarded.trim()) {
+  if (typeof cfIp === "string" && cfIp.trim()) {
+    rawIp = cfIp.split(",")[0].trim();
+  } else if (typeof vercelIp === "string" && vercelIp.trim()) {
+    rawIp = vercelIp.split(",")[0].trim();
+  } else if (typeof forwarded === "string" && forwarded.trim()) {
     rawIp = forwarded.split(",")[0].trim();
   } else if (Array.isArray(forwarded) && forwarded.length > 0) {
     rawIp = String(forwarded[0]).split(",")[0].trim();
@@ -312,6 +322,27 @@ export function getClientIp(req: ServerRequestLike): string {
   rawIp = rawIp.replace(/^::ffff:/i, "");
   if (rawIp === "::1") rawIp = "127.0.0.1";
   return rawIp.slice(0, 64) || "unknown";
+}
+
+function normalizeEmailForTrialLock(email: string): string {
+  const cleaned = String(email || "").trim().toLowerCase();
+  if (!cleaned || !cleaned.includes("@")) return "";
+  const atIndex = cleaned.lastIndexOf("@");
+  let local = cleaned.slice(0, atIndex);
+  let domain = cleaned.slice(atIndex + 1);
+  if (!local || !domain) return "";
+  if (domain === "googlemail.com") {
+    domain = "gmail.com";
+  }
+  const plusIndex = local.indexOf("+");
+  if (plusIndex !== -1) {
+    local = local.slice(0, plusIndex);
+  }
+  if (domain === "gmail.com") {
+    local = local.replace(/\./g, "");
+  }
+  if (!local) return "";
+  return `${local}@${domain}`;
 }
 
 export function maskIp(ip: string): string {
@@ -403,21 +434,8 @@ function resolveLicenseMetadata(
     };
   }
 
-  const trialPattern = /^OI-TRIAL-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-  if (trialPattern.test(cleanKey) && isServerlessRuntime()) {
-    return {
-      type: "trial",
-      title: "5-Day Free Studio Trial",
-      expiresAt: new Date(Date.now() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString(),
-      features: [
-        "5-Day Full AI Studio Access",
-        "All Image, Poster & Video Tools",
-        "Auto-Locks After 5 Days",
-        "Single-Computer & IP Locked",
-      ],
-      source: "trial",
-    };
-  }
+  // Never mint a fresh 5-day expiry for unknown or unissued OI-TRIAL-* keys.
+  // Free trials must be issued through /api/license?action=start-trial with a recorded claim.
 
   const pattern = /^OI-(PRO|ANNUAL|LIFETIME|STUDIO)-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
   if (pattern.test(cleanKey)) {
@@ -440,20 +458,105 @@ function isLicenseExpired(expiresAt: string): boolean {
   return !Number.isNaN(expMs) && expMs <= Date.now();
 }
 
+function pickEarlierIsoExpiry(a?: string, b?: string): string {
+  const validA = a && a !== "never" && !Number.isNaN(Date.parse(a)) ? Date.parse(a) : null;
+  const validB = b && b !== "never" && !Number.isNaN(Date.parse(b)) ? Date.parse(b) : null;
+  if (validA !== null && validB !== null) {
+    return validA <= validB ? new Date(validA).toISOString() : new Date(validB).toISOString();
+  }
+  if (validA !== null) return new Date(validA).toISOString();
+  if (validB !== null) return new Date(validB).toISOString();
+  return a || b || "";
+}
+
+function findMatchingTrialClaimWithReasons(params: {
+  store: LicenseStore;
+  deviceId: string;
+  deviceFingerprint: string;
+  machineFingerprint?: string;
+  clientIp: string;
+  customerEmail?: string;
+  userId?: string;
+}): { claim: TrialClaimRecord; matchedReasons: string[] } | null {
+  const {
+    store,
+    deviceId,
+    deviceFingerprint,
+    machineFingerprint = "",
+    clientIp,
+    customerEmail = "",
+    userId = "",
+  } = params;
+  const canonical = normalizeEmailForTrialLock(customerEmail);
+  const cleanMachineFp = machineFingerprint.trim();
+
+  for (const claim of store.trialClaims) {
+    const matchedReasons: string[] = [];
+    const sameDeviceId = Boolean(deviceId) && claim.deviceId === deviceId;
+    const sameBrowserFp = Boolean(deviceFingerprint) && claim.deviceFingerprint === deviceFingerprint;
+    const sameMachineFp =
+      Boolean(cleanMachineFp) &&
+      cleanMachineFp !== "HW-SERVER" &&
+      Boolean(claim.machineFingerprint) &&
+      claim.machineFingerprint === cleanMachineFp;
+    if (sameDeviceId || sameBrowserFp || sameMachineFp) {
+      matchedReasons.push("computer");
+    }
+
+    if (clientIp && clientIp !== "unknown" && claim.ip === clientIp) {
+      matchedReasons.push("server / IP address");
+    }
+
+    const claimCanonical =
+      claim.canonicalEmail || normalizeEmailForTrialLock(claim.customerEmail);
+    if (canonical && claimCanonical && claimCanonical === canonical) {
+      matchedReasons.push("email ID");
+    }
+
+    if (
+      userId &&
+      userId !== "guest" &&
+      userId !== "local_demo_user" &&
+      claim.userId === userId
+    ) {
+      matchedReasons.push("account");
+    }
+
+    if (matchedReasons.length > 0) {
+      return { claim, matchedReasons };
+    }
+  }
+  return null;
+}
+
+function formatTrialBlockedMessage(matchedReasons: string[], cancelled: boolean): string {
+  const target =
+    matchedReasons.length > 0
+      ? Array.from(new Set(matchedReasons)).join(", ")
+      : "computer, server/IP ya email ID";
+  if (cancelled) {
+    return `Is ${target} par 5-Day Free Trial pehle hi cancel kiya ja chuka hai. Ek server, computer ya email ID se sirf 1 baar hi trial allowed hai — kripya paid license plan activate karein.`;
+  }
+  return `Is ${target} par 5-Day Free Trial pehle hi use kiya ja chuka hai. Ek server, computer ya email ID se sirf 1 baar hi free trial mil sakta hai — continue karne ke liye license plan kharidein.`;
+}
+
 function verifyOrBindComputerLicense(params: {
   cleanKey: string;
   clientIp: string;
   deviceId: string;
   deviceFingerprint: string;
+  machineFingerprint?: string;
   deviceLabel: string;
   userId?: string;
   customerEmail?: string;
+  knownExpiresAt?: string;
   allowBindIfUnbound: boolean;
 }): {
   ok: boolean;
   lockedToOtherDevice?: boolean;
   expired?: boolean;
   cancelled?: boolean;
+  trialUsed?: boolean;
   boundIpMasked?: string;
   boundLabel?: string;
   error?: string;
@@ -464,9 +567,11 @@ function verifyOrBindComputerLicense(params: {
     clientIp,
     deviceId,
     deviceFingerprint,
+    machineFingerprint = "",
     deviceLabel,
     userId = "",
     customerEmail = "",
+    knownExpiresAt = "",
     allowBindIfUnbound,
   } = params;
 
@@ -489,25 +594,81 @@ function verifyOrBindComputerLicense(params: {
 
   const existing = store.bindings[cleanKey];
   const meta = resolveLicenseMetadata(cleanKey, store);
+  const isTrialKeyFormat =
+    cleanKey === "TRIAL-5DAYS-OPENIMAGE" ||
+    cleanKey === "TRIAL-7DAYS-OPENIMAGE" ||
+    /^OI-TRIAL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(cleanKey);
+
+  // Guard against serverless cold-start or unrecorded trial keys resetting the 5-day clock.
   if (!meta && !existing) {
+    if (knownExpiresAt && isTrialKeyFormat && isLicenseExpired(knownExpiresAt)) {
+      return {
+        ok: false,
+        expired: true,
+        trialUsed: true,
+        error:
+          "Aapka 5-Day Free Trial khatam ho chuka hai aur app automatically lock ho gaya hai. Continue karne ke liye Monthly, Annual ya Lifetime plan activate karein.",
+      };
+    }
     return {
       ok: false,
-      error: "Invalid License Key. Please verify your key or purchase a valid license.",
+      trialUsed: isTrialKeyFormat || undefined,
+      error: isTrialKeyFormat
+        ? "Ye trial key valid nahi hai ya iska 5-day trial khatam ho chuka hai. Naya free trial lene ke liye 'Start 5-Day Free Trial' button use karein."
+        : "Invalid License Key. Please verify your key or purchase a valid license.",
     };
   }
 
   const effectiveType = existing?.licenseType || meta!.type;
-  const effectiveExpiresAt = existing?.expiresAt || meta!.expiresAt;
+  // Never let a later client-supplied timestamp extend a server-known expiry; only tighten/enforce earliest expiry.
+  const serverExpiresAt = existing?.expiresAt || meta!.expiresAt;
+  const effectiveExpiresAt =
+    effectiveType === "trial" || serverExpiresAt !== "never"
+      ? pickEarlierIsoExpiry(serverExpiresAt, knownExpiresAt)
+      : serverExpiresAt;
 
   if (isLicenseExpired(effectiveExpiresAt)) {
     return {
       ok: false,
       expired: true,
+      trialUsed: effectiveType === "trial" || undefined,
       error:
         effectiveType === "trial"
-          ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app lock ho gaya hai. Continue karne ke liye Monthly, Annual ya Lifetime plan activate karein."
+          ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app automatically lock ho gaya hai. Continue karne ke liye Monthly, Annual ya Lifetime plan activate karein."
           : "Aapka license expire ho chuka hai aur app lock ho gaya hai. Kripya renew ya naya license activate karein.",
     };
+  }
+
+  // Prevent activating a second trial key (e.g. legacy TRIAL-5DAYS-OPENIMAGE / TRIAL-7DAYS-OPENIMAGE)
+  // once this computer, hardware, server/IP, canonical email, or user account has already claimed a free trial.
+  if (!existing && effectiveType === "trial") {
+    const priorMatch = findMatchingTrialClaimWithReasons({
+      store,
+      deviceId,
+      deviceFingerprint,
+      machineFingerprint,
+      clientIp,
+      customerEmail,
+      userId,
+    });
+    if (priorMatch && priorMatch.claim.trialKey.toUpperCase() !== cleanKey) {
+      const priorExpired = isLicenseExpired(priorMatch.claim.expiresAt);
+      const priorCancelled = Boolean(priorMatch.claim.cancelledAt || store.cancelledKeys[priorMatch.claim.trialKey]);
+      return {
+        ok: false,
+        expired: priorExpired,
+        cancelled: priorCancelled,
+        trialUsed: true,
+        error: formatTrialBlockedMessage(priorMatch.matchedReasons, priorCancelled),
+      };
+    }
+    if (isServerlessRuntime() && cleanKey.startsWith("TRIAL-")) {
+      return {
+        ok: false,
+        trialUsed: true,
+        error: "Free trial start karne ke liye 'Start 5-Day Free Trial' button use karein.",
+      };
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -570,9 +731,11 @@ function verifyOrBindComputerLicense(params: {
     boundIp: clientIp,
     boundDeviceId: deviceId,
     boundFingerprint: deviceFingerprint,
+    boundMachineFingerprint: machineFingerprint || undefined,
     boundLabel: safeLabel,
     userId: userId || "guest",
     customerEmail,
+    canonicalEmail: normalizeEmailForTrialLock(customerEmail) || undefined,
     boundAt: nowIso,
     lastVerifiedAt: nowIso,
     source: resolvedMeta.source,
@@ -584,9 +747,11 @@ function verifyOrBindComputerLicense(params: {
       trialKey: cleanKey,
       deviceId,
       deviceFingerprint,
+      machineFingerprint: machineFingerprint || undefined,
       ip: clientIp,
       userId: userId || "guest",
       customerEmail,
+      canonicalEmail: normalizeEmailForTrialLock(customerEmail) || undefined,
       claimedAt: nowIso,
       expiresAt: resolvedMeta.expiresAt,
     });
@@ -621,7 +786,9 @@ export function verifyGenerationRequestLicense(req: ServerRequestLike): {
   const licenseKey = cleanString(req.headers["x-license-key"], 128).toUpperCase();
   const deviceId = cleanString(req.headers["x-device-id"], 128);
   const deviceFingerprint = cleanString(req.headers["x-device-fingerprint"], 128);
+  const machineFingerprint = cleanString(req.headers["x-machine-fingerprint"], 128);
   const deviceLabel = cleanString(req.headers["x-device-label"], 120);
+  const knownExpiresAt = cleanString(req.headers["x-license-expires-at"], 128);
 
   if (!licenseKey) {
     return {
@@ -637,8 +804,10 @@ export function verifyGenerationRequestLicense(req: ServerRequestLike): {
     clientIp,
     deviceId,
     deviceFingerprint,
+    machineFingerprint,
     deviceLabel,
-    allowBindIfUnbound: isServerlessRuntime(),
+    knownExpiresAt,
+    allowBindIfUnbound: isServerlessRuntime() && !licenseKey.startsWith("OI-TRIAL-") && !licenseKey.startsWith("TRIAL-"),
   });
 
   if (!check.ok) {
@@ -656,7 +825,80 @@ export function verifyGenerationRequestLicense(req: ServerRequestLike): {
 
 export function handleGetDeviceInfo(req: ServerRequestLike, res: ServerResponseLike): any {
   const clientIp = getClientIp(req);
+  const deviceId = cleanString(req.headers["x-device-id"] || req.query?.deviceId, 128);
+  const deviceFingerprint = cleanString(req.headers["x-device-fingerprint"] || req.query?.deviceFingerprint, 128);
+  const machineFingerprint = cleanString(req.headers["x-machine-fingerprint"] || req.query?.machineFingerprint, 128);
+  const customerEmail = cleanString(req.headers["x-user-email"] || req.query?.userEmail, 160);
+  const userId = cleanString(req.headers["x-user-id"] || req.query?.userId, 128);
+
+  const store = loadLicenseStore();
+  const match = findMatchingTrialClaimWithReasons({
+    store,
+    deviceId,
+    deviceFingerprint,
+    machineFingerprint,
+    clientIp,
+    customerEmail,
+    userId,
+  });
+
   return res.json({
+    clientIp,
+    maskedIp: maskIp(clientIp),
+    trialUsed: Boolean(match),
+    trialBlockedReasons: match ? match.matchedReasons : [],
+    trialReason: match ? formatTrialBlockedMessage(match.matchedReasons, Boolean(match.claim.cancelledAt)) : undefined,
+  });
+}
+
+export function handleCheckTrialEligibility(req: ServerRequestLike, res: ServerResponseLike): any {
+  const clientIp = getClientIp(req);
+  const deviceId = cleanString(req.body?.deviceId || req.headers["x-device-id"], 128);
+  const deviceFingerprint = cleanString(req.body?.deviceFingerprint || req.headers["x-device-fingerprint"], 128);
+  const machineFingerprint = cleanString(req.body?.machineFingerprint || req.headers["x-machine-fingerprint"], 128);
+  const customerEmail = cleanString(req.body?.userEmail || req.headers["x-user-email"], 160);
+  const userId = cleanString(req.body?.userId || req.headers["x-user-id"], 128);
+
+  const store = loadLicenseStore();
+  const match = findMatchingTrialClaimWithReasons({
+    store,
+    deviceId,
+    deviceFingerprint,
+    machineFingerprint,
+    clientIp,
+    customerEmail,
+    userId,
+  });
+
+  if (match) {
+    const existingCancelled = Boolean(
+      match.claim.cancelledAt ||
+        store.cancelledKeys[match.claim.trialKey] ||
+        store.bindings[match.claim.trialKey]?.cancelledAt
+    );
+    const existingExpired =
+      isLicenseExpired(match.claim.expiresAt) ||
+      Boolean(
+        store.bindings[match.claim.trialKey]?.expiresAt &&
+          isLicenseExpired(store.bindings[match.claim.trialKey].expiresAt)
+      );
+    return res.json({
+      eligible: false,
+      trialUsed: true,
+      trialExpired: existingExpired,
+      cancelled: existingCancelled,
+      matchedReasons: match.matchedReasons,
+      knownExpiresAt: match.claim.expiresAt,
+      clientIp,
+      maskedIp: maskIp(clientIp),
+      reason: formatTrialBlockedMessage(match.matchedReasons, existingCancelled),
+    });
+  }
+
+  return res.json({
+    eligible: true,
+    trialUsed: false,
+    matchedReasons: [],
     clientIp,
     maskedIp: maskIp(clientIp),
   });
@@ -691,9 +933,11 @@ export function handleActivateLicense(req: ServerRequestLike, res: ServerRespons
     const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
     const deviceId = cleanString(req.body?.deviceId, 128);
     const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const machineFingerprint = cleanString(req.body?.machineFingerprint || req.headers["x-machine-fingerprint"], 128);
     const deviceLabel = cleanString(req.body?.deviceLabel, 120);
-    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const customerEmail = cleanString(req.body?.userEmail || req.body?.customerEmail, 160);
     const userId = cleanString(req.body?.userId, 128);
+    const knownExpiresAt = cleanString(req.body?.knownExpiresAt, 128);
 
     if (!cleanKey) {
       return res.status(400).json({ valid: false, error: "Please enter a valid License Key." });
@@ -705,18 +949,21 @@ export function handleActivateLicense(req: ServerRequestLike, res: ServerRespons
       clientIp,
       deviceId,
       deviceFingerprint,
+      machineFingerprint,
       deviceLabel,
       userId,
       customerEmail,
-      allowBindIfUnbound: true,
+      knownExpiresAt,
+      allowBindIfUnbound: !cleanKey.startsWith("OI-TRIAL-"),
     });
 
     if (!result.ok || !result.license) {
-      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled ? 403 : 400).json({
+      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled || result.trialUsed ? 403 : 400).json({
         valid: false,
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
         expired: Boolean(result.expired),
         cancelled: Boolean(result.cancelled),
+        trialUsed: Boolean(result.trialUsed),
         boundIpMasked: result.boundIpMasked,
         boundLabel: result.boundLabel,
         error: result.error || "License activation failed.",
@@ -741,9 +988,11 @@ export function handleVerifyLicenseSession(req: ServerRequestLike, res: ServerRe
     const cleanKey = cleanString(req.body?.licenseKey, 128).toUpperCase();
     const deviceId = cleanString(req.body?.deviceId, 128);
     const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const machineFingerprint = cleanString(req.body?.machineFingerprint || req.headers["x-machine-fingerprint"], 128);
     const deviceLabel = cleanString(req.body?.deviceLabel, 120);
-    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const customerEmail = cleanString(req.body?.userEmail || req.body?.customerEmail, 160);
     const userId = cleanString(req.body?.userId, 128);
+    const knownExpiresAt = cleanString(req.body?.knownExpiresAt, 128);
 
     if (!cleanKey) {
       return res.status(400).json({ valid: false, error: "License key missing." });
@@ -755,18 +1004,21 @@ export function handleVerifyLicenseSession(req: ServerRequestLike, res: ServerRe
       clientIp,
       deviceId,
       deviceFingerprint,
+      machineFingerprint,
       deviceLabel,
       userId,
       customerEmail,
-      allowBindIfUnbound: true,
+      knownExpiresAt,
+      allowBindIfUnbound: !cleanKey.startsWith("OI-TRIAL-") && !cleanKey.startsWith("TRIAL-"),
     });
 
     if (!result.ok || !result.license) {
-      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled ? 403 : 400).json({
+      return res.status(result.lockedToOtherDevice || result.expired || result.cancelled || result.trialUsed ? 403 : 400).json({
         valid: false,
         lockedToOtherDevice: Boolean(result.lockedToOtherDevice),
         expired: Boolean(result.expired),
         cancelled: Boolean(result.cancelled),
+        trialUsed: Boolean(result.trialUsed),
         boundIpMasked: result.boundIpMasked,
         boundLabel: result.boundLabel,
         error: result.error || "License is not valid for this computer.",
@@ -790,8 +1042,10 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
   try {
     const deviceId = cleanString(req.body?.deviceId, 128);
     const deviceFingerprint = cleanString(req.body?.deviceFingerprint, 128);
+    const machineFingerprint = cleanString(req.body?.machineFingerprint || req.headers["x-machine-fingerprint"], 128);
     const deviceLabel = cleanString(req.body?.deviceLabel, 120) || "Authorized Computer";
-    const customerEmail = cleanString(req.body?.userEmail, 160);
+    const customerEmail = cleanString(req.body?.userEmail || req.body?.customerEmail, 160);
+    const canonicalEmail = normalizeEmailForTrialLock(customerEmail);
     const userId = cleanString(req.body?.userId, 128) || "guest";
 
     if (!deviceId || deviceId.length < 6 || !deviceFingerprint || deviceFingerprint.length < 6) {
@@ -802,19 +1056,35 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
     }
 
     const clientIp = getClientIp(req);
-    const normalizedEmail = customerEmail.toLowerCase();
+    const knownTrialExpiresAt = cleanString(req.body?.knownTrialExpiresAt, 128);
     const store = loadLicenseStore();
 
-    const existingClaim = store.trialClaims.find((claim) => {
-      const sameDevice = claim.deviceId === deviceId || claim.deviceFingerprint === deviceFingerprint;
-      const sameIp = clientIp !== "unknown" && claim.ip === clientIp;
-      const sameEmail = normalizedEmail && claim.customerEmail.toLowerCase() === normalizedEmail;
-      const sameUser =
-        userId !== "guest" && userId !== "local_demo_user" && claim.userId === userId;
-      return sameDevice || sameIp || sameEmail || sameUser;
+    // If cloud/Firestore already recorded an earlier trial expiry, honor it even if local store reset.
+    if (knownTrialExpiresAt) {
+      const priorExpMs = Date.parse(knownTrialExpiresAt);
+      if (!Number.isNaN(priorExpMs) && priorExpMs <= Date.now()) {
+        return res.status(403).json({
+          valid: false,
+          trialUsed: true,
+          trialExpired: true,
+          error:
+            "Aapka 5-Day Free Trial khatam ho chuka hai aur app automatically lock ho gaya hai. Continue karne ke liye license plan kharidein.",
+        });
+      }
+    }
+
+    const priorMatch = findMatchingTrialClaimWithReasons({
+      store,
+      deviceId,
+      deviceFingerprint,
+      machineFingerprint,
+      clientIp,
+      customerEmail,
+      userId,
     });
 
-    if (existingClaim) {
+    if (priorMatch) {
+      const existingClaim = priorMatch.claim;
       const existingBinding = store.bindings[existingClaim.trialKey];
       const existingCancelled = Boolean(
         existingClaim.cancelledAt ||
@@ -827,8 +1097,20 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
         (existingBinding?.expiresAt ? isLicenseExpired(existingBinding.expiresAt) : false);
       const sameExactComputer =
         existingClaim.deviceId === deviceId && existingClaim.deviceFingerprint === deviceFingerprint;
+      const claimCanonical =
+        existingClaim.canonicalEmail || normalizeEmailForTrialLock(existingClaim.customerEmail);
+      const sameEmail =
+        Boolean(claimCanonical) && Boolean(canonicalEmail)
+          ? claimCanonical === canonicalEmail
+          : !claimCanonical && !canonicalEmail;
+      const sameUser =
+        existingClaim.userId && existingClaim.userId !== "guest" && userId && userId !== "guest"
+          ? existingClaim.userId === userId
+          : true;
 
-      if (!existingCancelled && !existingExpired && sameExactComputer) {
+      // Only resume the exact same active trial for the SAME computer AND SAME email/account.
+      // Any new email ID on the same computer or IP/server is strictly blocked!
+      if (!existingCancelled && !existingExpired && sameExactComputer && sameEmail && sameUser) {
         const trialLicense: IssuedLicenseInfo = {
           key: existingClaim.trialKey,
           type: "trial",
@@ -849,6 +1131,7 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
           valid: true,
           alreadyActive: true,
           license: trialLicense,
+          clientIp,
           clientIpMasked: maskIp(existingBinding?.boundIp || existingClaim.ip),
         });
       }
@@ -858,9 +1141,8 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
         trialUsed: true,
         trialExpired: existingExpired,
         cancelled: existingCancelled,
-        error: existingCancelled
-          ? "Aapka 5-Day Free Trial cancel kiya ja chuka hai. App unlock karne ke liye Monthly, Annual ya Lifetime license plan activate karein."
-          : "Aapka 5-Day Free Trial is computer/account par pehle hi use/expire ho chuka hai. App unlock karne ke liye license plan kharidein.",
+        matchedReasons: priorMatch.matchedReasons,
+        error: formatTrialBlockedMessage(priorMatch.matchedReasons, existingCancelled),
       });
     }
 
@@ -896,9 +1178,11 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
       boundIp: clientIp,
       boundDeviceId: deviceId,
       boundFingerprint: deviceFingerprint,
+      boundMachineFingerprint: machineFingerprint || undefined,
       boundLabel: deviceLabel,
       userId,
       customerEmail,
+      canonicalEmail: canonicalEmail || undefined,
       boundAt: nowIso,
       lastVerifiedAt: nowIso,
       source: "trial",
@@ -908,9 +1192,11 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
       trialKey,
       deviceId,
       deviceFingerprint,
+      machineFingerprint: machineFingerprint || undefined,
       ip: clientIp,
       userId,
       customerEmail,
+      canonicalEmail: canonicalEmail || undefined,
       claimedAt: nowIso,
       expiresAt,
     });
@@ -920,6 +1206,7 @@ export function handleStartFreeTrial(req: ServerRequestLike, res: ServerResponse
     return res.json({
       valid: true,
       license: trialLicense,
+      clientIp,
       clientIpMasked: maskIp(clientIp),
     });
   } catch (err: any) {
@@ -1256,6 +1543,7 @@ export function registerLicensePaymentRoutes(app: Express): void {
     const action = cleanString(req.query?.action, 48).toLowerCase();
     const method = String(req.method || "GET").toUpperCase();
     if (action === "device-info" && method === "GET") return handleGetDeviceInfo(req, res);
+    if (action === "check-trial" && (method === "POST" || method === "GET")) return handleCheckTrialEligibility(req, res);
     if (action === "plans" && method === "GET") return handleGetLicensePlans(req, res);
     if (action === "activate" && method === "POST") return handleActivateLicense(req, res);
     if (action === "verify-session" && method === "POST") return handleVerifyLicenseSession(req, res);
@@ -1267,6 +1555,7 @@ export function registerLicensePaymentRoutes(app: Express): void {
   });
 
   app.get("/api/license/device-info", (req: Request, res: Response) => handleGetDeviceInfo(req, res));
+  app.all("/api/license/check-trial", (req: Request, res: Response) => handleCheckTrialEligibility(req, res));
   app.get("/api/license/plans", (req: Request, res: Response) => handleGetLicensePlans(req, res));
   app.post("/api/license/activate", (req: Request, res: Response) => handleActivateLicense(req, res));
   app.post("/api/license/verify-session", (req: Request, res: Response) => handleVerifyLicenseSession(req, res));

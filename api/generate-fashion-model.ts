@@ -38,10 +38,17 @@ function isValidLicenseFormat(key: string): boolean {
   return /^OI-(PRO|ANNUAL|LIFETIME|STUDIO|TRIAL)-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(key);
 }
 
-function checkServerlessComputerLock(req: any): { allowed: boolean; error?: string } {
+function checkServerlessComputerLock(req: any): {
+  allowed: boolean;
+  expired?: boolean;
+  cancelled?: boolean;
+  error?: string;
+} {
   const licenseKey = cleanString(req.headers?.["x-license-key"], 128).toUpperCase();
   const deviceId = cleanString(req.headers?.["x-device-id"], 128);
   const deviceFingerprint = cleanString(req.headers?.["x-device-fingerprint"], 128);
+  const headerExpiresAt = cleanString(req.headers?.["x-license-expires-at"], 128);
+  const headerLicenseType = cleanString(req.headers?.["x-license-type"], 32).toLowerCase();
 
   if (!licenseKey || !isValidLicenseFormat(licenseKey)) {
     return {
@@ -56,6 +63,21 @@ function checkServerlessComputerLock(req: any): { allowed: boolean; error?: stri
     };
   }
 
+  const isTrialKey = licenseKey.startsWith("OI-TRIAL-") || licenseKey.startsWith("TRIAL-") || headerLicenseType === "trial";
+
+  if (headerExpiresAt && headerExpiresAt !== "never") {
+    const hdrExpMs = Date.parse(headerExpiresAt);
+    if (!Number.isNaN(hdrExpMs) && hdrExpMs <= Date.now()) {
+      return {
+        allowed: false,
+        expired: true,
+        error: isTrialKey
+          ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app automatically lock ho gaya hai. Continue karne ke liye license plan kharidein."
+          : "Aapka license expire ho chuka hai aur app lock ho gaya hai. Kripya renew karein.",
+      };
+    }
+  }
+
   try {
     const dataDir = path.resolve(os.tmpdir(), "ai-openimage-data");
     const storePath = path.resolve(dataDir, "license_orders.json");
@@ -65,6 +87,7 @@ function checkServerlessComputerLock(req: any): { allowed: boolean; error?: stri
       if (parsed?.cancelledKeys?.[licenseKey] || existing?.cancelledAt) {
         return {
           allowed: false,
+          cancelled: true,
           error: "Aapka subscription cancel ho chuka hai aur app lock hai. Continue karne ke liye naya license activate karein.",
         };
       }
@@ -73,9 +96,10 @@ function checkServerlessComputerLock(req: any): { allowed: boolean; error?: stri
         if (!Number.isNaN(expMs) && expMs <= Date.now()) {
           return {
             allowed: false,
+            expired: true,
             error:
               existing.licenseType === "trial"
-                ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app lock ho gaya hai. Continue karne ke liye license plan kharidein."
+                ? "Aapka 5-Day Free Trial khatam ho chuka hai aur app automatically lock ho gaya hai. Continue karne ke liye license plan kharidein."
                 : "Aapka license expire ho chuka hai aur app lock ho gaya hai. Kripya renew karein.",
           };
         }
@@ -109,6 +133,8 @@ export default async function handler(req: any, res: any) {
       return res.status(403).json({
         error: guard.error,
         code: "LICENSE_DEVICE_LOCKED",
+        expired: Boolean(guard.expired),
+        cancelled: Boolean(guard.cancelled),
       });
     }
 

@@ -19,6 +19,7 @@ import {
   LicensePlan,
   activateLicenseOnServer,
   startFreeTrialOnServer,
+  checkTrialEligibilityOnServer,
   hasUsedFreeTrialLocally
 } from '../lib/licenseUtils';
 import { initiateLicenseRazorpayPayment, RazorpayCheckoutError } from '../lib/razorpayCheckout';
@@ -28,6 +29,7 @@ interface AccessGateModalProps {
   isLicensed: boolean;
   hasApiKey: boolean;
   hasUsedTrial?: boolean;
+  knownTrialExpiresAt?: string | null;
   onLicenseActivated: (info: LicenseInfo) => void;
   onKeyUpdated: (key: string | null) => void;
   onNavigateToLicenseView: () => void;
@@ -41,6 +43,7 @@ export function AccessGateModal({
   isLicensed,
   hasApiKey,
   hasUsedTrial = false,
+  knownTrialExpiresAt = null,
   onLicenseActivated,
   onKeyUpdated,
   onNavigateToLicenseView,
@@ -63,6 +66,19 @@ export function AccessGateModal({
   }, [hasUsedTrial]);
 
   useEffect(() => {
+    if (isLicensed) return;
+    let mounted = true;
+    checkTrialEligibilityOnServer({ userEmail, userId }).then((res) => {
+      if (mounted && res.trialUsed) {
+        setTrialExhausted(true);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [isLicensed, userEmail, userId]);
+
+  useEffect(() => {
     if (externalError) {
       setLicenseError(externalError);
     }
@@ -82,6 +98,7 @@ export function AccessGateModal({
     const res = await startFreeTrialOnServer({
       userEmail,
       userId,
+      knownTrialExpiresAt: knownTrialExpiresAt || undefined,
     });
 
     if (!res.valid || !res.info) {
@@ -114,9 +131,11 @@ export function AccessGateModal({
       licenseKey: licenseInput,
       userEmail,
       userId,
+      knownExpiresAt: knownTrialExpiresAt || undefined,
     });
 
     if (!res.valid || !res.info) {
+      if (res.trialUsed) setTrialExhausted(true);
       setLicenseError(res.error || 'Invalid or computer-locked license key.');
       setIsVerifyingLicense(false);
       return;
@@ -279,7 +298,7 @@ export function AccessGateModal({
                         <span>5-Day Free Trial · ₹0</span>
                       </div>
                       <p className="text-xs font-bold">
-                        5 din free me try karein — trial khatam hone ke baad app automatically lock ho jayega.
+                        5 din free try karein (ek server, computer ya email ID se sirf 1 baar) — uske baad app auto-lock ho jayega.
                       </p>
                     </div>
                     <button

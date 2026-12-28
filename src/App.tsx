@@ -25,6 +25,7 @@ import {
   validateLicenseKey,
   LicenseInfo,
   verifyLicenseSessionOnServer,
+  checkTrialEligibilityOnServer,
   isLicenseExpired,
   hasUsedFreeTrialLocally,
   markFreeTrialUsedLocally,
@@ -32,7 +33,7 @@ import {
 } from './lib/licenseUtils';
 import type { PrintOrder } from './types/printOrders';
 import { Wand2, Loader2 } from 'lucide-react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { auth, db, isFirebaseServiceError } from './lib/firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 
@@ -133,9 +134,15 @@ export default function App() {
         const parsed = JSON.parse(stored) as LicenseInfo;
         if (isLicenseExpired(parsed)) {
           localStorage.removeItem('fashion_ai_license');
-          return parsed.type === 'trial'
-            ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye license plan kharidein.'
-            : 'Aapka license expire ho chuka hai aur app lock ho gaya hai. Continue karne ke liye plan renew karein.';
+          if (parsed.type === 'trial') {
+            markFreeTrialUsedLocally();
+            localStorage.removeItem('fashion_ai_local_user');
+            if (parsed.expiresAt && parsed.expiresAt !== 'never') {
+              localStorage.setItem('fashion_ai_trial_expires_at', parsed.expiresAt);
+            }
+            return 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye sign in karke license plan activate karein.';
+          }
+          return 'Aapka license expire ho chuka hai aur app lock ho gaya hai. Continue karne ke liye plan renew karein.';
         }
       }
     } catch {}
@@ -160,6 +167,14 @@ export default function App() {
   });
 
   const [trialUsed, setTrialUsed] = useState<boolean>(() => hasUsedFreeTrialLocally());
+  const [knownTrialExpiresAt, setKnownTrialExpiresAt] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem('fashion_ai_trial_expires_at');
+      return saved && saved.trim() ? saved.trim() : null;
+    } catch {
+      return null;
+    }
+  });
   const [isLicenseFetched, setIsLicenseFetched] = useState(false);
   const [licenseLockError, setLicenseLockError] = useState<string | null>(initialExpiryNotice);
 
@@ -169,20 +184,74 @@ export default function App() {
     if (license?.type === 'trial') {
       markFreeTrialUsedLocally();
       setTrialUsed(true);
+      if (license.expiresAt && license.expiresAt !== 'never') {
+        setKnownTrialExpiresAt(license.expiresAt);
+        try {
+          localStorage.setItem('fashion_ai_trial_expires_at', license.expiresAt);
+        } catch {}
+      }
     }
-  }, [license?.type]);
+  }, [license?.type, license?.expiresAt]);
+
+  // Immediate UI lock when any backend AI request rejects with 403 (expired / cancelled / device-locked)
+  useEffect(() => {
+    const forceLogoutForExpiredTrial = (expiredReason: string, isTrial: boolean) => {
+      if (isTrial) {
+        markFreeTrialUsedLocally();
+        setTrialUsed(true);
+      }
+      setLicense(null);
+      setLicenseLockError(expiredReason);
+      try {
+        localStorage.removeItem('fashion_ai_license');
+      } catch {}
+
+      if (isTrial) {
+        try {
+          localStorage.removeItem('fashion_ai_local_user');
+          localStorage.removeItem('fashion_ai_active_email');
+        } catch {}
+        setLocalUser(null);
+        if (auth?.currentUser) {
+          signOut(auth).catch(() => {});
+        }
+      }
+    };
+
+    const onLicenseLockedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ reason?: string; expired?: boolean; cancelled?: boolean }>).detail || {};
+      const reason =
+        detail.reason ||
+          'Aapka 5-Day Free Trial / License khatam ya cancel ho chuka hai aur app automatically lock ho gaya hai.';
+      const looksLikeTrial =
+        Boolean(detail.expired) &&
+        (reason.toLowerCase().includes('trial') || trialUsed);
+
+      if (detail.expired && user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
+        setDoc(
+          doc(db, 'users', user.uid),
+          { uid: user.uid, email: user.email || '', licenseStatus: 'expired' },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      forceLogoutForExpiredTrial(reason, looksLikeTrial);
+    };
+    window.addEventListener('fashion_ai_license_locked', onLicenseLockedEvent);
+    return () => window.removeEventListener('fashion_ai_license_locked', onLicenseLockedEvent);
+  }, [user, localUser, trialUsed]);
 
   // Automatic Lock Timer when Free Trial (5 Days) or Time-Limited License Expires
   useEffect(() => {
     if (!license || !license.expiresAt || license.expiresAt === 'never') return;
 
     const handleExpiredAutoLock = async () => {
-      const expiredMsg =
-        license.type === 'trial'
-          ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye license plan kharidein.'
-          : 'Aapka subscription/license period khatam ho gaya hai aur app automatically lock ho gaya hai.';
+      const isTrial = license.type === 'trial';
+      const expiredMsg = isTrial
+        ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye sign in karke license plan kharidein.'
+        : 'Aapka subscription/license period khatam ho gaya hai aur app automatically lock ho gaya hai.';
 
-      if (license.type === 'trial') {
+      if (isTrial) {
         markFreeTrialUsedLocally();
         setTrialUsed(true);
       }
@@ -205,6 +274,17 @@ export default function App() {
           );
         } catch {}
       }
+
+      if (isTrial) {
+        try {
+          localStorage.removeItem('fashion_ai_local_user');
+          localStorage.removeItem('fashion_ai_active_email');
+        } catch {}
+        setLocalUser(null);
+        if (auth?.currentUser) {
+          signOut(auth).catch(() => {});
+        }
+      }
     };
 
     const checkAndLock = () => {
@@ -217,6 +297,50 @@ export default function App() {
 
     if (checkAndLock()) return;
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (checkAndLock()) return;
+      // Re-verify against the server when returning after idle/sleep.
+      verifyLicenseSessionOnServer({
+        licenseKey: license.key,
+        userEmail: activeUser?.email || '',
+        userId: activeUser?.uid || '',
+        knownExpiresAt: license.type === 'trial' ? (knownTrialExpiresAt || license.expiresAt) : license.expiresAt,
+      }).then((res) => {
+        if (!res.valid) {
+          const isTrial = license.type === 'trial';
+          if (res.expired && isTrial) {
+            markFreeTrialUsedLocally();
+            setTrialUsed(true);
+          }
+          setLicense(null);
+          setLicenseLockError(
+            res.error || 'Aapka 5-Day Free Trial / License expire ya cancel ho chuka hai aur app lock ho gaya hai.'
+          );
+          try {
+            localStorage.removeItem('fashion_ai_license');
+          } catch {}
+          if (res.expired && user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
+            setDoc(
+              doc(db, 'users', user.uid),
+              { uid: user.uid, email: user.email || '', licenseStatus: 'expired' },
+              { merge: true }
+            ).catch(() => {});
+          }
+          if (res.expired && isTrial) {
+            try {
+              localStorage.removeItem('fashion_ai_local_user');
+              localStorage.removeItem('fashion_ai_active_email');
+            } catch {}
+            setLocalUser(null);
+            if (auth?.currentUser) {
+              signOut(auth).catch(() => {});
+            }
+          }
+        }
+      });
+    };
+
     const expMs = Date.parse(license.expiresAt);
     const msRemaining = Math.max(0, expMs - Date.now());
     const clampedDelay = Math.min(msRemaining + 500, 2_000_000_000);
@@ -226,12 +350,16 @@ export default function App() {
     const intervalId = window.setInterval(() => {
       checkAndLock();
     }, 30_000);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
 
     return () => {
       window.clearTimeout(timeoutId);
       window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [license, user, localUser]);
+  }, [license, user, localUser, activeUser?.email, activeUser?.uid, knownTrialExpiresAt]);
 
   // Load user license and profile from Firestore upon login
   useEffect(() => {
@@ -267,12 +395,38 @@ export default function App() {
       try { localStorage.setItem('fashion_ai_license', JSON.stringify(adminLic)); } catch (e) {}
     }
 
+    let isMounted = true;
+
+    // Always verify whether this computer, hardware, server/IP, or email ID has already used its 1-time 5-day free trial
+    checkTrialEligibilityOnServer({
+      userEmail: activeUser.email || '',
+      userId: activeUser.uid || '',
+    }).then((eligibility) => {
+      if (!isMounted) return;
+      if (eligibility.trialUsed) {
+        markFreeTrialUsedLocally();
+        setTrialUsed(true);
+        if (eligibility.knownExpiresAt && eligibility.knownExpiresAt !== 'never') {
+          setKnownTrialExpiresAt((prev) => {
+            if (!prev) return eligibility.knownExpiresAt!;
+            const pMs = Date.parse(prev);
+            const nMs = Date.parse(eligibility.knownExpiresAt!);
+            if (!Number.isNaN(pMs) && !Number.isNaN(nMs)) {
+              return nMs < pMs ? eligibility.knownExpiresAt! : prev;
+            }
+            return prev;
+          });
+        }
+      }
+    });
+
     if (!db || !user || localUser || !auth?.currentUser || (window as any).__firebase_suspended) {
       setIsLicenseFetched(true);
-      return;
+      return () => {
+        isMounted = false;
+      };
     }
 
-    let isMounted = true;
     const fetchUserData = async () => {
       try {
         const userDocRef = doc(db, 'users', activeUser.uid);
@@ -293,6 +447,12 @@ export default function App() {
           if (usedTrialInCloud) {
             markFreeTrialUsedLocally();
             if (isMounted) setTrialUsed(true);
+            if (userData.licenseExpiresAt && userData.licenseExpiresAt !== 'never') {
+              if (isMounted) setKnownTrialExpiresAt(userData.licenseExpiresAt);
+              try {
+                localStorage.setItem('fashion_ai_trial_expires_at', userData.licenseExpiresAt);
+              } catch {}
+            }
           }
 
           const cloudExpired =
@@ -305,10 +465,27 @@ export default function App() {
             setLicense(null);
             setLicenseLockError(
               usedTrialInCloud
-                ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai.'
+                ? 'Aapka 5-Day Free Trial khatam ho gaya hai aur app automatically lock ho chuka hai. Continue karne ke liye sign in karke license plan activate karein.'
                 : 'Aapka license expire ho chuka hai aur app lock ho gaya hai.'
             );
             try { localStorage.removeItem('fashion_ai_license'); } catch (e) {}
+            if (userData.licenseStatus !== 'expired') {
+              setDoc(
+                userDocRef,
+                { uid: activeUser.uid, email: activeUser.email || '', licenseStatus: 'expired' },
+                { merge: true }
+              ).catch(() => {});
+            }
+            if (usedTrialInCloud) {
+              try {
+                localStorage.removeItem('fashion_ai_local_user');
+                localStorage.removeItem('fashion_ai_active_email');
+              } catch {}
+              setLocalUser(null);
+              if (auth?.currentUser) {
+                signOut(auth).catch(() => {});
+              }
+            }
           } else if (
             userData.licenseKey &&
             userData.licenseStatus === 'active' &&
@@ -321,6 +498,10 @@ export default function App() {
                 licenseKey: val.info.key,
                 userEmail: activeUser.email || '',
                 userId: activeUser.uid || '',
+                knownExpiresAt:
+                  userData.licenseExpiresAt && userData.licenseExpiresAt !== 'never'
+                    ? userData.licenseExpiresAt
+                    : val.info.expiresAt,
               });
               if (isMounted) {
                 if (sessionCheck.valid && sessionCheck.info && !isLicenseExpired(sessionCheck.info)) {
@@ -333,6 +514,23 @@ export default function App() {
                     sessionCheck.error || 'Ye license expire, cancel, ya kisi aur computer par locked hai.'
                   );
                   try { localStorage.removeItem('fashion_ai_license'); } catch (e) {}
+                  if (sessionCheck.expired) {
+                    setDoc(
+                      userDocRef,
+                      { uid: activeUser.uid, email: activeUser.email || '', licenseStatus: 'expired' },
+                      { merge: true }
+                    ).catch(() => {});
+                    if (val.info.type === 'trial' || usedTrialInCloud) {
+                      try {
+                        localStorage.removeItem('fashion_ai_local_user');
+                        localStorage.removeItem('fashion_ai_active_email');
+                      } catch {}
+                      setLocalUser(null);
+                      if (auth?.currentUser) {
+                        signOut(auth).catch(() => {});
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -378,10 +576,12 @@ export default function App() {
       licenseKey: license.key,
       userEmail: activeUser?.email || '',
       userId: activeUser?.uid || '',
+      knownExpiresAt: license.type === 'trial' ? (knownTrialExpiresAt || license.expiresAt) : license.expiresAt,
     }).then((res) => {
       if (cancelled) return;
       if (!res.valid) {
-        if (res.expired && license.type === 'trial') {
+        const isTrial = license.type === 'trial';
+        if (res.expired && isTrial) {
           markFreeTrialUsedLocally();
           setTrialUsed(true);
         }
@@ -393,6 +593,23 @@ export default function App() {
         try {
           localStorage.removeItem('fashion_ai_license');
         } catch {}
+        if (res.expired && user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
+          setDoc(
+            doc(db, 'users', user.uid),
+            { uid: user.uid, email: user.email || '', licenseStatus: 'expired' },
+            { merge: true }
+          ).catch(() => {});
+        }
+        if (res.expired && isTrial) {
+          try {
+            localStorage.removeItem('fashion_ai_local_user');
+            localStorage.removeItem('fashion_ai_active_email');
+          } catch {}
+          setLocalUser(null);
+          if (auth?.currentUser) {
+            signOut(auth).catch(() => {});
+          }
+        }
       } else if (
         res.info &&
         (res.info.expiresAt !== license.expiresAt || (!license.boundIpMasked && res.info.boundIpMasked))
@@ -408,7 +625,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [license?.key, activeUser?.email, activeUser?.uid]);
+  }, [license?.key, activeUser?.email, activeUser?.uid, knownTrialExpiresAt, user, localUser]);
 
   const handleLicenseActivated = async (info: LicenseInfo) => {
     try {
@@ -477,12 +694,12 @@ export default function App() {
     if (user && auth?.currentUser && !localUser && db && !(window as any).__firebase_suspended) {
       try {
         const userDocRef = doc(db, 'users', user.uid);
+        // Preserve original licenseExpiresAt (especially for 5-day trials) so Firestore rules keep it immutable.
         await setDoc(userDocRef, {
           uid: user.uid,
           email: user.email || '',
           licenseKey: '',
           licenseStatus: 'inactive',
-          licenseExpiresAt: new Date().toISOString(),
         }, { merge: true });
       } catch (e) {}
     }
@@ -837,7 +1054,35 @@ export default function App() {
   }
 
   if (!activeUser && auth) {
-    return <LoginView onLocalLogin={(email) => setLocalUser({ uid: 'local_demo_user', email, displayName: 'Fashion Creator (Sandbox)' })} />;
+    return (
+      <LoginView
+        hasUsedTrial={trialUsed}
+        knownTrialExpiresAt={knownTrialExpiresAt}
+        externalNotice={licenseLockError}
+        onLocalLogin={(email) => setLocalUser({ uid: 'local_demo_user', email, displayName: 'Fashion Creator (Sandbox)' })}
+        onTrialLogin={(info, trialEmail, trialUid) => {
+          markFreeTrialUsedLocally();
+          setTrialUsed(true);
+          if (info.expiresAt && info.expiresAt !== 'never') {
+            setKnownTrialExpiresAt(info.expiresAt);
+            try {
+              localStorage.setItem('fashion_ai_trial_expires_at', info.expiresAt);
+            } catch {}
+          }
+          setLicense(info);
+          setLicenseLockError(null);
+          try {
+            localStorage.setItem('fashion_ai_license', JSON.stringify(info));
+          } catch {}
+          setLocalUser({
+            uid: trialUid,
+            email: trialEmail,
+            displayName: '5-Day Trial Creator',
+          });
+          setCurrentView(hasValidGeminiKey ? 'home' : 'settings');
+        }}
+      />
+    );
   }
 
   return (
@@ -881,6 +1126,7 @@ export default function App() {
           onLicenseActivated={handleLicenseActivated}
           onCancelSubscription={handleCancelSubscription}
           hasUsedTrial={trialUsed}
+          knownTrialExpiresAt={knownTrialExpiresAt}
           userEmail={activeUser?.email || ''}
           userName={activeUser?.displayName || ''}
           userId={activeUser?.uid || ''}
@@ -1154,6 +1400,7 @@ export default function App() {
           isLicensed={isLicensed}
           hasApiKey={hasValidGeminiKey}
           hasUsedTrial={trialUsed}
+          knownTrialExpiresAt={knownTrialExpiresAt}
           onLicenseActivated={handleLicenseActivated}
           onKeyUpdated={(k) => {
             setGeminiApiKey(k);

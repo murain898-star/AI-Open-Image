@@ -45,6 +45,18 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Timestamp when the media was generated" }
       },
       "required": ["id", "url", "type", "userId"]
+    },
+    "TrialLock": {
+      "title": "TrialLock",
+      "description": "Write-once hashed lock preventing repeated 5-day free trials per server IP, computer hardware, browser device, email ID, or user account",
+      "type": "object",
+      "properties": {
+        "lockType": { "type": "string", "enum": ["email", "ip", "hw", "dev", "uid"], "description": "Identifier category represented by the hashed document ID" },
+        "claimedByUid": { "type": "string", "maxLength": 128, "description": "UID of the user who claimed the trial" },
+        "claimedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when the trial was claimed" },
+        "expiresAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when the 5-day trial automatically expires" }
+      },
+      "required": ["lockType", "claimedByUid", "claimedAt", "expiresAt"]
     }
   },
   "firestore": {
@@ -59,6 +71,10 @@
     "/users/{userId}/history/{mediaId}": {
       "schema": "GeneratedMedia",
       "description": "User-specific generation history"
+    },
+    "/trial_locks/{lockId}": {
+      "schema": "TrialLock",
+      "description": "Immutable SHA-256 hashed trial locks (no raw PII) enforcing one-time free trial per server/IP, computer, and email ID"
     }
   }
 }

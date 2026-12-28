@@ -100,6 +100,43 @@ service cloud.firestore {
              data.userId is string && data.userId == request.auth.uid;
     }
 
+    function isTrialNotTampered() {
+      let existingType = 'licenseType' in resource.data ? resource.data.licenseType : '';
+      let existingStatus = 'licenseStatus' in resource.data ? resource.data.licenseStatus : '';
+      let existingExp = 'licenseExpiresAt' in resource.data ? resource.data.licenseExpiresAt : '';
+      let incomingType = 'licenseType' in request.resource.data ? request.resource.data.licenseType : '';
+      let incomingStatus = 'licenseStatus' in request.resource.data ? request.resource.data.licenseStatus : '';
+      let incomingExp = 'licenseExpiresAt' in request.resource.data ? request.resource.data.licenseExpiresAt : '';
+      return existingType != 'trial' ||
+             incomingType in ['monthly', 'annual', 'lifetime'] ||
+             (
+               (existingExp == '' || incomingExp == existingExp) &&
+               (!(existingStatus in ['expired', 'inactive']) || incomingStatus != 'active')
+             );
+    }
+
+    function isValidTrialLockId(lockId) {
+      return lockId is string &&
+             lockId.size() <= 72 &&
+             lockId.matches('^(email|ip|hw|dev|uid)_[a-f0-9]{64}$');
+    }
+
+    function isValidTrialLock(data) {
+      return data.keys().hasAll(['lockType', 'claimedByUid', 'claimedAt', 'expiresAt']) &&
+             data.keys().hasOnly(['lockType', 'claimedByUid', 'claimedAt', 'expiresAt']) &&
+             data.lockType in ['email', 'ip', 'hw', 'dev', 'uid'] &&
+             data.claimedByUid is string &&
+             data.claimedByUid == request.auth.uid &&
+             data.claimedByUid.size() > 0 &&
+             data.claimedByUid.size() <= 128 &&
+             data.claimedAt is string &&
+             data.claimedAt.size() >= 10 &&
+             data.claimedAt.size() <= 64 &&
+             data.expiresAt is string &&
+             data.expiresAt.size() >= 10 &&
+             data.expiresAt.size() <= 64;
+    }
+
     // ===============================================================
     // Rules
     // ===============================================================
@@ -107,7 +144,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId) && isValidUser(request.resource.data) && (!('role' in request.resource.data) || request.resource.data.role == 'user' || isAdmin());
-      allow update: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == (resource.data.keys().contains('role') ? resource.data.role : 'user') || isAdmin());
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == (resource.data.keys().contains('role') ? resource.data.role : 'user') || isAdmin()) && (isTrialNotTampered() || isAdmin());
 
       match /presets/{presetId} {
         allow read: if isOwner(userId) || isAdmin();
@@ -122,6 +159,20 @@ service cloud.firestore {
         allow update: if isOwner(userId) && isValidMedia(request.resource.data);
         allow delete: if isOwner(userId) || isAdmin();
       }
+    }
+
+    // Write-once hashed locks enforcing one 5-day free trial per email ID, computer, hardware, account, and server IP.
+    // Document IDs are SHA-256 hashes (no raw PII stored); list and update are strictly forbidden.
+    match /trial_locks/{lockId} {
+      allow get: if isAuthenticated() && isValidTrialLockId(lockId);
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+                       isValidTrialLockId(lockId) &&
+                       isValidTrialLock(request.resource.data) &&
+                       lockId.matches('^' + request.resource.data.lockType + '_[a-f0-9]{64}$') &&
+                       !exists(/databases/$(database)/documents/trial_locks/$(lockId));
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     // Default deny

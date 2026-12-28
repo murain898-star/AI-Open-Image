@@ -1,4 +1,28 @@
 {
   "orders": [],
-  "bindings": {}
+  "bindings": {
+    "OPENIMAGE-VIP-MURA-2026": {
+      "licenseKey": "OPENIMAGE-VIP-MURA-2026",
+      "licenseType": "lifetime",
+      "title": "Admin Master Lifetime License",
+      "expiresAt": "never",
+      "features": [
+        "All Studio Tools Unlocked",
+        "VIP Priority Speed",
+        "Unlimited Commercial Use",
+        "Permanent Master Access"
+      ],
+      "boundIp": "103.181.127.77",
+      "boundDeviceId": "PC-3B95F9625C0B81EC39D1",
+      "boundFingerprint": "FP-0652A958-50AC775C",
+      "boundLabel": "Windows · Chrome",
+      "userId": "oxjltrBJmCcC7NGWvnuH4XqFCWX2",
+      "customerEmail": "mura.in898@gmail.com",
+      "boundAt": "2026-12-28T05:56:16.319Z",
+      "lastVerifiedAt": "2026-12-28T05:56:16.319Z",
+      "source": "manual"
+    }
+  },
+  "trialClaims": [],
+  "cancelledKeys": {}
 }
