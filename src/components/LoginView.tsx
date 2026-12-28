@@ -4,12 +4,10 @@ import {
   signInWithRedirect, 
   getRedirectResult,
   createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  GoogleAuthProvider
+  signInWithEmailAndPassword
 } from 'firebase/auth';
-import { auth, googleProvider, db, isFirebaseServiceError } from '../lib/firebase';
-import { doc, updateDoc } from 'firebase/firestore';
-import { LogIn, Sparkles, AlertCircle, Mail, Lock, Key, Loader2 } from 'lucide-react';
+import { auth, googleProvider, isFirebaseServiceError } from '../lib/firebase';
+import { Sparkles, AlertCircle, Mail, Lock } from 'lucide-react';
 
 interface LoginViewProps {
   onLocalLogin?: (email: string) => void;
@@ -142,107 +140,6 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
       }
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleDemoLogin = async () => {
-    setError(null);
-    setIsSubmitting(true);
-    
-    const demoEmail = 'demo@ai-openimage.com';
-    const demoPassword = 'razorpaydemo123';
-    
-    if (!auth || (window as any).__firebase_suspended) {
-      if (onLocalLogin) {
-        onLocalLogin(demoEmail);
-      } else {
-        setError("Firebase auth is not initialized.");
-      }
-      setIsSubmitting(false);
-      return;
-    }
-
-    try {
-      await signInWithEmailAndPassword(auth, demoEmail, demoPassword);
-    } catch (err: any) {
-      const code = String(err?.code || '').toLowerCase();
-      const canFallbackToSandbox =
-        isFirebaseServiceError(err) ||
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/admin-restricted-operation' ||
-        code === 'auth/network-request-failed';
-
-      if (canFallbackToSandbox && onLocalLogin) {
-        console.warn("Firebase Demo Auth unavailable (" + (err?.code || 'service-denied') + "). Entering Local Sandbox Mode.");
-        if (isFirebaseServiceError(err)) {
-          try { (window as any).__firebase_suspended = true; } catch (_e) {}
-        }
-        onLocalLogin(demoEmail);
-      } else if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-        try {
-          await createUserWithEmailAndPassword(auth, demoEmail, demoPassword);
-        } catch (createErr: any) {
-          const createCode = String(createErr?.code || '').toLowerCase();
-          if ((isFirebaseServiceError(createErr) || createCode === 'auth/operation-not-allowed') && onLocalLogin) {
-            onLocalLogin(demoEmail);
-          } else {
-            console.warn("Demo account creation notice:", createErr?.code || createErr?.message);
-            handleAuthError(createErr);
-          }
-        }
-      } else {
-        console.warn("Demo auth notice:", err?.code || err?.message);
-        handleAuthError(err);
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const [isAutoKeyLoading, setIsAutoKeyLoading] = useState(false);
-
-  const handleLoginWithAutoKey = async () => {
-    if (!auth) {
-      setError("Firebase auth is not initialized. Please check your configuration.");
-      return;
-    }
-    setError(null);
-    setIsAutoKeyLoading(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.addScope('https://www.googleapis.com/auth/cloud-platform');
-      provider.setCustomParameters({ prompt: 'select_account' });
-
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      const accessToken = credential?.accessToken;
-
-      if (accessToken) {
-        try {
-          const res = await fetch('/api/provision-gemini-key', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${accessToken}`
-            }
-          });
-          const data = await res.json();
-          if (data.success && data.apiKey) {
-            localStorage.setItem('fashion_ai_gemini_key', data.apiKey);
-            if (result.user && db) {
-              await updateDoc(doc(db, 'users', result.user.uid), {
-                customGeminiApiKey: data.apiKey
-              }).catch(() => {});
-            }
-          }
-        } catch (provErr) {
-          console.warn("Auto-provision notice:", provErr);
-        }
-      }
-    } catch (err: any) {
-      handleAuthError(err);
-    } finally {
-      setIsAutoKeyLoading(false);
     }
   };
 
@@ -388,39 +285,6 @@ export function LoginView({ onLocalLogin }: LoginViewProps) {
               </div>
 
               <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={handleDemoLogin}
-                  disabled={isSubmitting}
-                  className="w-full flex items-center justify-center gap-3 bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 px-6 py-3.5 rounded-xl font-medium hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-70"
-                >
-                  <Sparkles className="w-5 h-5" />
-                  Test Razorpay Demo Login
-                </button>
-                <div className="text-[11px] text-gray-400 dark:text-gray-500 bg-gray-50 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-700/50 p-2.5 rounded-xl text-center">
-                  Demo User: <span className="font-semibold text-gray-600 dark:text-gray-300 select-all">demo@ai-openimage.com</span><br />
-                  Password: <span className="font-semibold text-gray-600 dark:text-gray-300 select-all">razorpaydemo123</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleLoginWithAutoKey}
-                  disabled={isSubmitting || isAutoKeyLoading}
-                  className="w-full flex items-center justify-center gap-3 bg-gradient-to-r from-indigo-600 via-purple-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white px-6 py-3.5 rounded-xl font-medium transition-all shadow-md shadow-indigo-500/20 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-70 cursor-pointer"
-                >
-                  {isAutoKeyLoading ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin" />
-                      <span>Creating & Linking Gemini Key...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Key className="w-5 h-5 text-yellow-300" />
-                      <span>Google Login + Auto Gemini Key</span>
-                    </>
-                  )}
-                </button>
-
                 <button
                   onClick={handleLoginPopup}
                   className="w-full flex items-center justify-center gap-3 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 px-6 py-3.5 rounded-xl font-medium hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
